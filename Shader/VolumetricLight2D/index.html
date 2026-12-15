@@ -16,7 +16,7 @@ button{background:#222529;border:1px solid #414142;color:inherit;border-radius:7
 button:hover{border-color:#efba78}
 canvas{width:100%;display:block;border-radius:12px;touch-action:none;background:#191818}
 footer{margin:14px 0;color:#adaaa5;font-size:13px}
-section{display:grid;grid-template-columns:repeat(4,1fr);gap:25px;background:#1b1e21;padding:22px;border-radius:12px}
+section{display:grid;grid-template-columns:repeat(5,1fr);gap:25px;background:#1b1e21;padding:22px;border-radius:12px}
 label{flex-wrap:wrap}
 input{width:100%;accent-color:#ecb471;margin:6px 0;cursor:pointer}
 @media(max-width:700px){section{grid-template-columns:1fr 1fr}h1{font-size:18px}small{font-size:10px}footer{flex-wrap:wrap}}
@@ -28,7 +28,8 @@ input{width:100%;accent-color:#ecb471;margin:6px 0;cursor:pointer}
 <section>
 <label>下倾角度<output></output><input type="range" min="5" max="55" value="24" data-unit="°"></label>
 <label>光束亮度<output></output><input type="range" min="0" max="180" value="105" data-unit="%"></label>
-<label>边缘柔化<output></output><input type="range" min="0" max="24" value="6" data-unit=" px"></label>
+<label>远端柔化<output></output><input type="range" min="0" max="90" value="48" data-unit=" px"></label>
+<label>扩散半角<output></output><input type="range" min="0" max="12" step="0.5" value="5" data-unit="°"></label>
 <label>浮尘密度<output></output><input type="range" min="0" max="100" value="54" data-unit="%"></label>
 </section>
 </main>
@@ -43,8 +44,13 @@ function layer(){
   c.height=H
   return c.getContext('2d')
 }
-const scene=layer(), rays=layer(), mask=layer()
-let x=560,y=410,drag=null,paused=false,time=0,last=0,light
+const scene=layer(), mask=layer()
+let x=560,y=410,drag=null,paused=false,time=0,last=0
+const pixels=mask.createImageData(W,H), light=pixels.data
+function smoothEdge(edge,width){
+  const t=Math.max(0,Math.min(1,.5+.5*edge/width))
+  return t*t*(3-2*t)
+}
 const dust=Array.from({length:2400},()=>[Math.random()*W,Math.random()*H,Math.random()])
 function gradient(c,a,b,d,e,colors){
   const g=c.createLinearGradient(a,b,d,e)
@@ -53,7 +59,7 @@ function gradient(c,a,b,d,e,colors){
 }
 function rebuild(){
   inputs.forEach(i=>i.previousElementSibling.value=i.value+i.dataset.unit)
-  const [angle,power,blur]=inputs.map(i=>+i.value)
+  const [angle,power,blur,spread]=inputs.map(i=>+i.value)
   const a=angle*Math.PI/180, slope=Math.tan(a)
   const c=scene
   c.fillStyle=gradient(c,0,0,W,H,['#45352b','#242225','#10151c'])
@@ -74,11 +80,6 @@ function rebuild(){
   c.fillStyle='#100f12'
   c.fillRect(0,0,110,H)
   c.fillRect(0,451,143,14)
-  rays.clearRect(0,0,W,H)
-  rays.globalCompositeOperation='source-over'
-  // Each opening extrudes along the same direction. Fade with travel distance.
-  rays.fillStyle=gradient(rays,110,0,110+1280*Math.cos(a),0,
-    ['#fff1bdd9','#ffc37486','#ffa7503c','#ffab5500'])
   for(let i=0;i<5;i++){
     const top=54+i*80
     c.shadowColor='#ffad53'
@@ -86,24 +87,31 @@ function rebuild(){
     c.fillStyle='#fff2c5'
     c.fillRect(76,top,34,56)
     c.shadowBlur=0
-    rays.beginPath()
-    rays.moveTo(110,top)
-    rays.lineTo(W,top+(W-110)*slope)
-    rays.lineTo(W,top+56+(W-110)*slope)
-    rays.lineTo(110,top+56)
-    rays.fill()
   }
-  // Project the two tangent points to remove the downstream shadow.
-  rays.globalCompositeOperation='destination-out'
-  rays.fillStyle='black'
-  rays.beginPath()
-  for(const [u,v] of [[0,-R],[1600,-R],[1600,R],[0,R]])
-    rays.lineTo(x+u*Math.cos(a)-v*Math.sin(a),y+u*Math.sin(a)+v*Math.cos(a))
-  rays.fill()
-  mask.clearRect(0,0,W,H)
-  mask.filter=blur?'blur('+blur+'px)':'none'
-  mask.drawImage(rays.canvas,0,0)
-  light=mask.getImageData(0,0,W,H).data
+  // Expand the window projection about its centre, including the gaps.
+  const cos=Math.cos(a), sin=Math.sin(a), fan=Math.tan(spread*Math.PI/180)
+  for(let u=110;u<W;u++){
+    const distance=(u-110)/cos
+    const fade=Math.max(0,1-distance/1280)
+    const strength=216*fade**1.3
+    const scale=1+distance*fan/188
+    const centre=242+(u-110)*slope
+    const feather=1+blur*distance/1000
+    for(let v=0;v<H;v++){
+      const offset=(v-centre)/scale
+      const row=Math.max(-2,Math.min(2,Math.round(offset/80)))
+      const edge=(28-Math.abs(offset-row*80))*scale
+      const i=(v*W+u)*4
+      light[i]=255
+      light[i+1]=154+84*fade
+      light[i+2]=70+110*fade
+      const along=(u-x)*cos+(v-y)*sin
+      const side=Math.abs((v-y)*cos-(u-x)*sin)
+      const shadow=along<=0?1:smoothEdge(side-R,1+blur*along/1000)
+      light[i+3]=strength*smoothEdge(edge,feather)*shadow
+    }
+  }
+  mask.putImageData(pixels,0,0)
   c.globalCompositeOperation='lighter'
   for(let p=power;p>0;p-=100){
     c.globalAlpha=Math.min(1,p/100)
@@ -129,7 +137,7 @@ function rebuild(){
 function draw(){
   ctx.drawImage(scene.canvas,0,0)
   ctx.fillStyle='#fff3cf'
-  for(let i=0;i<inputs[3].value*24;i++){
+  for(let i=0;i<inputs[4].value*24;i++){
     const [sx,sy,z]=dust[i]
     const px=(sx+time*(3+z*9)+12*Math.sin(time*.5+sy)+W)%W
     const py=(sy+time*(2+z*5)+9*Math.cos(time*.4+sx)+H)%H
