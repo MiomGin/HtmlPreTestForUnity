@@ -57,6 +57,15 @@ function gradient(c,a,b,d,e,colors){
   colors.forEach((color,i)=>g.addColorStop(i/(colors.length-1),color))
   return g
 }
+function shadowTransmission(along,side,cosSpread,sinSpread,blur){
+  // Start each expanding edge at its point of tangency on the sphere.
+  const travel=along*cosSpread+side*sinSpread
+  if(travel<=0)return 1
+  const edge=side*cosSpread-along*sinSpread-R
+  const visibility=smoothEdge(edge,1+blur*travel/1000)
+  const opacity=1-smoothEdge(travel-640,640)
+  return 1-opacity*(1-visibility)
+}
 function rebuild(){
   inputs.forEach(i=>i.previousElementSibling.value=i.value+i.dataset.unit)
   const [angle,power,blur,spread]=inputs.map(i=>+i.value)
@@ -90,6 +99,7 @@ function rebuild(){
   }
   // Expand the window projection about its centre, including the gaps.
   const cos=Math.cos(a), sin=Math.sin(a), fan=Math.tan(spread*Math.PI/180)
+  const cosSpread=Math.cos(spread*Math.PI/180), sinSpread=fan*cosSpread
   for(let u=110;u<W;u++){
     const distance=(u-110)/cos
     const fade=Math.max(0,1-distance/1280)
@@ -107,7 +117,7 @@ function rebuild(){
       light[i+2]=70+110*fade
       const along=(u-x)*cos+(v-y)*sin
       const side=Math.abs((v-y)*cos-(u-x)*sin)
-      const shadow=along<=0?1:smoothEdge(side-R,1+blur*along/1000)
+      const shadow=shadowTransmission(along,side,cosSpread,sinSpread,blur)
       light[i+3]=strength*smoothEdge(edge,feather)*shadow
     }
   }
