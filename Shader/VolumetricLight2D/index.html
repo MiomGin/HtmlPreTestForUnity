@@ -57,6 +57,15 @@ function gradient(c,a,b,d,e,colors){
   colors.forEach((color,i)=>g.addColorStop(i/(colors.length-1),color))
   return g
 }
+function shadowGeometry(cos,sin,fan){
+  // The window rays meet at (110,242) - (cos,sin)*188/fan.
+  // Scale the source-to-ball vector by fan to include parallel light at zero.
+  const dx=188*cos+(x-110)*fan
+  const dy=188*sin+(y-242)*fan
+  const length=Math.hypot(dx,dy)
+  const sinSpread=R*fan/length
+  return {ux:dx/length,uy:dy/length,sinSpread,cosSpread:Math.sqrt(1-sinSpread**2)}
+}
 function shadowTransmission(along,side,cosSpread,sinSpread,blur){
   // Start each expanding edge at its point of tangency on the sphere.
   const travel=along*cosSpread+side*sinSpread
@@ -99,7 +108,7 @@ function rebuild(){
   }
   // Expand the window projection about its centre, including the gaps.
   const cos=Math.cos(a), sin=Math.sin(a), fan=Math.tan(spread*Math.PI/180)
-  const cosSpread=Math.cos(spread*Math.PI/180), sinSpread=fan*cosSpread
+  const {ux,uy,cosSpread,sinSpread}=shadowGeometry(cos,sin,fan)
   for(let u=110;u<W;u++){
     const distance=(u-110)/cos
     const fade=Math.max(0,1-distance/1280)
@@ -115,8 +124,8 @@ function rebuild(){
       light[i]=255
       light[i+1]=154+84*fade
       light[i+2]=70+110*fade
-      const along=(u-x)*cos+(v-y)*sin
-      const side=Math.abs((v-y)*cos-(u-x)*sin)
+      const along=(u-x)*ux+(v-y)*uy
+      const side=Math.abs((v-y)*ux-(u-x)*uy)
       const shadow=shadowTransmission(along,side,cosSpread,sinSpread,blur)
       light[i+3]=strength*smoothEdge(edge,feather)*shadow
     }
@@ -138,7 +147,8 @@ function rebuild(){
   c.fillStyle=ball
   c.fill()
   c.beginPath()
-  c.arc(x,y,R,Math.PI+a-1.35,Math.PI+a+1.35)
+  const litSide=Math.PI+Math.atan2(uy,ux)
+  c.arc(x,y,R,litSide-1.35,litSide+1.35)
   c.strokeStyle='rgba(255,210,147,'+Math.min(1,power/125)+')'
   c.lineWidth=2
   c.stroke()
