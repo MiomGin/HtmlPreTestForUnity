@@ -1,0 +1,218 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>窗隙光 · 2D 伪体积光</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101214;color:#ede8dc;font:14px system-ui,sans-serif}
+main{width:min(1150px,94%);margin:4vh auto}
+header,footer,label{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{margin-bottom:18px}
+h1{font-size:23px;margin:0;font-weight:550;letter-spacing:2px}
+small,output{color:#efba78;font:13px monospace}
+small{letter-spacing:2px}
+button{background:#222529;border:1px solid #414142;color:inherit;border-radius:7px;padding:8px 14px;cursor:pointer}
+button:hover{border-color:#efba78}
+canvas{width:100%;display:block;border-radius:12px;touch-action:none;background:#191818}
+footer{margin:14px 0;color:#adaaa5;font-size:13px}
+section{display:grid;grid-template-columns:repeat(5,1fr);gap:25px;background:#1b1e21;padding:22px;border-radius:12px}
+label{flex-wrap:wrap}
+input{width:100%;accent-color:#ecb471;margin:6px 0;cursor:pointer}
+@media(max-width:700px){section{grid-template-columns:1fr 1fr}h1{font-size:18px}small{font-size:10px}footer{flex-wrap:wrap}}
+</style>
+<main>
+<header><div><small>LIGHT STUDY / 01</small><h1>窗隙光 · 2D 伪体积光</h1></div><button id="reset">重置</button></header>
+<canvas width="1200" height="680" aria-label="拖动深色圆球遮挡窗隙光"></canvas>
+<footer><span>拖动圆球，观察背光侧的阴影变化</span><button id="pause">暂停浮尘</button></footer>
+<section>
+<label>下倾角度<output></output><input type="range" min="5" max="55" value="24" data-unit="°"></label>
+<label>光束亮度<output></output><input type="range" min="0" max="180" value="105" data-unit="%"></label>
+<label>远端柔化<output></output><input type="range" min="0" max="90" value="48" data-unit=" px"></label>
+<label>扩散半角<output></output><input type="range" min="0" max="12" step="0.5" value="5" data-unit="°"></label>
+<label>浮尘密度<output></output><input type="range" min="0" max="100" value="54" data-unit="%"></label>
+</section>
+</main>
+<script>
+const canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d')
+const inputs=[...document.querySelectorAll('input')]
+const pauseButton=document.querySelector('#pause')
+const W=canvas.width,H=canvas.height,R=60
+function layer(){
+  const c=document.createElement('canvas')
+  c.width=W
+  c.height=H
+  return c.getContext('2d')
+}
+const scene=layer(), mask=layer()
+let x=560,y=410,drag=null,paused=false,time=0,last=0
+const pixels=mask.createImageData(W,H), light=pixels.data
+function smoothEdge(edge,width){
+  const t=Math.max(0,Math.min(1,.5+.5*edge/width))
+  return t*t*(3-2*t)
+}
+const dust=Array.from({length:2400},()=>[Math.random()*W,Math.random()*H,Math.random()])
+function gradient(c,a,b,d,e,colors){
+  const g=c.createLinearGradient(a,b,d,e)
+  colors.forEach((color,i)=>g.addColorStop(i/(colors.length-1),color))
+  return g
+}
+function shadowGeometry(cos,sin,fan){
+  // The window rays meet at (110,242) - (cos,sin)*188/fan.
+  // Scale the source-to-ball vector by fan to include parallel light at zero.
+  const dx=188*cos+(x-110)*fan
+  const dy=188*sin+(y-242)*fan
+  const length=Math.hypot(dx,dy)
+  const sinSpread=R*fan/length
+  return {ux:dx/length,uy:dy/length,sinSpread,cosSpread:Math.sqrt(1-sinSpread**2)}
+}
+function shadowTransmission(along,side,cosSpread,sinSpread,blur){
+  // Start each expanding edge at its point of tangency on the sphere.
+  const travel=along*cosSpread+side*sinSpread
+  if(travel<=0)return 1
+  const edge=side*cosSpread-along*sinSpread-R
+  const visibility=smoothEdge(edge,1+blur*travel/1000)
+  const opacity=1-smoothEdge(travel-640,640)
+  return 1-opacity*(1-visibility)
+}
+function rebuild(){
+  inputs.forEach(i=>i.previousElementSibling.value=i.value+i.dataset.unit)
+  const [angle,power,blur,spread]=inputs.map(i=>+i.value)
+  const a=angle*Math.PI/180, slope=Math.tan(a)
+  const c=scene
+  c.fillStyle=gradient(c,0,0,W,H,['#45352b','#242225','#10151c'])
+  c.fillRect(0,0,W,H)
+  c.fillStyle='#080c1266'
+  for(let i=240;i<W;i+=238)c.fillRect(i,0,3,H)
+  c.fillStyle='#121419'
+  c.fillRect(0,600,W,80)
+  c.fillStyle='#443b34'
+  c.fillRect(0,600,W,2)
+  for(let i=-800;i<2200;i+=160){
+    c.beginPath()
+    c.moveTo(i,600)
+    c.lineTo(i+(i-600)*.45,H)
+    c.strokeStyle='#07090a'
+    c.stroke()
+  }
+  c.fillStyle='#100f12'
+  c.fillRect(0,0,110,H)
+  c.fillRect(0,451,143,14)
+  for(let i=0;i<5;i++){
+    const top=54+i*80
+    c.shadowColor='#ffad53'
+    c.shadowBlur=28
+    c.fillStyle='#fff2c5'
+    c.fillRect(76,top,34,56)
+    c.shadowBlur=0
+  }
+  // Expand the window projection about its centre, including the gaps.
+  const cos=Math.cos(a), sin=Math.sin(a), fan=Math.tan(spread*Math.PI/180)
+  const {ux,uy,cosSpread,sinSpread}=shadowGeometry(cos,sin,fan)
+  for(let u=110;u<W;u++){
+    const distance=(u-110)/cos
+    const fade=Math.max(0,1-distance/1280)
+    const strength=216*fade**1.3
+    const scale=1+distance*fan/188
+    const centre=242+(u-110)*slope
+    const feather=1+blur*distance/1000
+    for(let v=0;v<H;v++){
+      const offset=(v-centre)/scale
+      const row=Math.max(-2,Math.min(2,Math.round(offset/80)))
+      const edge=(28-Math.abs(offset-row*80))*scale
+      const i=(v*W+u)*4
+      light[i]=255
+      light[i+1]=154+84*fade
+      light[i+2]=70+110*fade
+      const along=(u-x)*ux+(v-y)*uy
+      const side=Math.abs((v-y)*ux-(u-x)*uy)
+      const shadow=shadowTransmission(along,side,cosSpread,sinSpread,blur)
+      light[i+3]=strength*smoothEdge(edge,feather)*shadow
+    }
+  }
+  mask.putImageData(pixels,0,0)
+  c.globalCompositeOperation='lighter'
+  for(let p=power;p>0;p-=100){
+    c.globalAlpha=Math.min(1,p/100)
+    c.drawImage(mask.canvas,0,0)
+  }
+  c.globalAlpha=1
+  c.globalCompositeOperation='source-over'
+  const ball=c.createRadialGradient(x-34,y-30,0,x,y,R)
+  ball.addColorStop(0,'#413630')
+  ball.addColorStop(.85,'#121419')
+  ball.addColorStop(1,'#090d13')
+  c.beginPath()
+  c.arc(x,y,R,0,Math.PI*2)
+  c.fillStyle=ball
+  c.fill()
+  c.beginPath()
+  const litSide=Math.PI+Math.atan2(uy,ux)
+  c.arc(x,y,R,litSide-1.35,litSide+1.35)
+  c.strokeStyle='rgba(255,210,147,'+Math.min(1,power/125)+')'
+  c.lineWidth=2
+  c.stroke()
+  draw()
+}
+function draw(){
+  ctx.drawImage(scene.canvas,0,0)
+  ctx.fillStyle='#fff3cf'
+  for(let i=0;i<inputs[4].value*24;i++){
+    const [sx,sy,z]=dust[i]
+    const px=(sx+time*(3+z*9)+12*Math.sin(time*.5+sy)+W)%W
+    const py=(sy+time*(2+z*5)+9*Math.cos(time*.4+sx)+H)%H
+    if((px-x)**2+(py-y)**2<R*R)continue
+    const alpha=light[4*(Math.floor(py)*W+Math.floor(px))+3]
+    if(!alpha)continue
+    ctx.globalAlpha=Math.min(1,alpha/200*inputs[1].value/100*(.6+.4*Math.sin(sx+time)))
+    ctx.beginPath()
+    ctx.arc(px,py,.45+z*1.45,0,Math.PI*2)
+    ctx.fill()
+  }
+  ctx.globalAlpha=1
+}
+function point(e){
+  const b=canvas.getBoundingClientRect()
+  return [(e.clientX-b.left)*W/b.width,(e.clientY-b.top)*H/b.height]
+}
+canvas.onpointerdown=e=>{
+  const [u,v]=point(e)
+  if(Math.hypot(u-x,v-y)>R||drag)return
+  canvas.setPointerCapture(e.pointerId)
+  drag=[u-x,v-y,e.pointerId]
+}
+canvas.onpointermove=e=>{
+  const [u,v]=point(e)
+  canvas.style.cursor=drag?'grabbing':Math.hypot(u-x,v-y)<=R?'grab':'default'
+  if(!drag||drag[2]!==e.pointerId)return
+  x=Math.max(110+R,Math.min(W-R,u-drag[0]))
+  y=Math.max(R,Math.min(H-R,v-drag[1]))
+  rebuild()
+}
+canvas.onlostpointercapture=()=>{drag=null;canvas.style.cursor='default'}
+inputs.forEach(i=>i.oninput=rebuild)
+function pause(value){
+  paused=value
+  pauseButton.textContent=paused?'继续浮尘':'暂停浮尘'
+}
+pauseButton.onclick=()=>pause(!paused)
+document.querySelector('#reset').onclick=()=>{
+  inputs.forEach(i=>i.value=i.defaultValue)
+  x=560
+  y=410
+  time=0
+  pause(false)
+  rebuild()
+}
+function frame(now){
+  if(!paused){
+    time+=Math.min(.05,(now-last)/1000)
+    draw()
+  }
+  last=now
+  requestAnimationFrame(frame)
+}
+rebuild()
+requestAnimationFrame(frame)
+</script>
+</html>
