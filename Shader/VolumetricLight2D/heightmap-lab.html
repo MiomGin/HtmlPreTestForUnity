@@ -93,7 +93,7 @@ body.drag .stage{outline:3px dashed var(--accent);outline-offset:-5px}
 <div class="left">
 <section class="panel">
  <div class="bar">
-  <div class="tabs" id="views"><button data-v="lit">光影合成</button><button data-v="shadow">仅投影</button><button data-v="compare">算法对比</button></div>
+  <div class="tabs" id="views"><button data-v="lit">光影合成</button><button data-v="light" title="仅显示法线与太阳方向计算出的直射光">表面受光</button><button data-v="shadow">仅投影</button><button data-v="compare">算法对比</button></div>
   <div class="group tools">
    <button class="bare" id="grid" title="地面网格" data-icon="grid"></button>
    <button class="bare" id="line" title="标记接地线" data-icon="line"></button>
@@ -211,8 +211,8 @@ function analyze(img,p){
  const color=i=>((data[i*4]>>5)<<6)|((data[i*4+1]>>5)<<3)|(data[i*4+2]>>5);
  const hist=F(512),span=Math.max(1,base-minY),extent=maxX-minX+1;
  for(const i of pixels)if((i/w|0)<minY+.22*span)hist[color(i)]++;
- const roof=F(h),roofMask=new Uint8Array(n),threshold=Math.max(1,Math.max(...hist)*.18);
- for(const i of pixels)if(hist[color(i)]>=threshold){roof[i/w|0]++;roofMask[i]=1}
+ const roof=F(h),threshold=Math.max(1,Math.max(...hist)*.18);
+ for(const i of pixels)if(hist[color(i)]>=threshold)roof[i/w|0]++;
  // Search for a second gable. Require a sustained widening of the silhouette
  // and a band of roof colours near the centre above that new eave.
  let tier=-1,best=.14;
@@ -238,7 +238,7 @@ function analyze(img,p){
   }
   if(total){center[y]/=total;radius[y]/=total}
  }
- return {w,h,mask,data,pixels,d,peak,base,root,minY,maxY,minX,maxX,left,right,top,bottom,counts,crown,extent,span,removed,roofMask,tier,center,radius};
+ return {w,h,mask,data,pixels,d,peak,base,root,minY,maxY,minX,maxX,left,right,top,bottom,counts,crown,extent,span,removed,tier,center,radius};
 }
 // In this oblique projection a ground point has image Y = root + depth.
 // A projecting doorway changes the footprint, not the height of all walls.
@@ -318,11 +318,97 @@ function roofSections(a,p,foot){
  }
  return columns;
 }
+function setNormal(normal,i,nx,ny,nz){
+ const length=Math.hypot(nx,ny,nz);
+ // Single-pixel details have no measurable slope. Face the viewer.
+ if(length<1e-6){normal[3*i]=0;normal[3*i+1]=-1;normal[3*i+2]=0;return}
+ normal[3*i]=nx/length;normal[3*i+1]=ny/length;normal[3*i+2]=nz/length;
+}
+// A gable has a horizontal ridge. Estimate dz/dx over a short span on
+// the same slope so that steps in the pixel outline don't stripe the roof.
+function roofNormals(a,columns,k){
+ const {w,h,pixels,extent,minX,maxX}=a,normal=F(w*h*3);
+ const mid=(minX+maxX)*.5,radius=Math.max(1,Math.round(extent*.04));
+ function slopes(rear){
+  return columns.map((c,x)=>{
+   const same=j=>columns[j]&&(j<mid)===(x<mid)&&(!rear||columns[j].rearLength>0)
+    &&Math.abs(columns[j].face-c.face)<=2;
+   let l=x,r=x;
+   while(x-l<radius&&same(l-1))l--;
+   while(r-x<radius&&same(r+1))r++;
+   const height=j=>columns[j].cap+(rear?columns[j].extra:0);
+   return k*(height(r)-height(l))/Math.max(1,r-l);
+  });
+ }
+ const hall=slopes(false),tower=slopes(true);
+ for(const i of pixels){
+  const x=i%w,y=i/w|0,c=columns[x],rear=y<c.seam;
+  const eave=rear?a.top[x]+c.rearLength:c.seam+c.length;
+  if(y<eave)setNormal(normal,i,-(rear?tower[x]:hall[x]),0,1);
+  else setNormal(normal,i,0,-1,0);
+ }
+ return normal;
+}
+// Screen rows increase toward the viewer. A visible sample in world space
+// is (x, -front, z), with +Y north and +Z up, just like the sun vector.
+function surfaceNormals(a,front,z,rock){
+ const {w,h,pixels,mask}=a,normal=F(w*h*3);
+ for(const i of pixels){
+  const x=i%w;
+  let dx=0,dy=0,zx=0,zy=0,wx=0,wy=0;
+  // Average only connected differences, never sampling transparent padding.
+  for(let v=-1;v<=1;v++)for(let u=-1;u<=1;u++){
+   const j=i+v*w+u;
+   if(x+u<0||x+u>=w||!mask[j])continue;
+   if(u<1&&x+u+1<w&&mask[j+1]){
+    const wt=v===0?2:1;
+    dx+=wt*(front[j+1]-front[j]);zx+=wt*(z[j+1]-z[j]);wx+=wt;
+   }
+   if(v<1&&mask[j+w]){
+    const wt=u===0?2:1;
+    dy+=wt*(front[j+w]-front[j]);zy+=wt*(z[j+w]-z[j]);wy+=wt;
+   }
+  }
+  dx/=wx||1;zx/=wx||1;dy/=wy||1;zy/=wy||1;
+  // Row tangent crossed with column tangent. Vertical faces point south.
+  setNormal(normal,i,zy*dx-dy*zx,zy,dy);
+ }
+ if(rock)rockFacets(a,normal);
+ return normal;
+}
+// Rock sprites often paint the upper facets in a lighter palette. Use
+// that cue only to tilt normals toward +Z, never to change the silhouette.
+function rockFacets(a,normal){
+ const {w,data,mask,pixels}=a,tone=F(mask.length);
+ let sum=0,sum2=0;
+ for(const i of pixels){
+  const t=(data[i*4]+2*data[i*4+1]+data[i*4+2])*.25;
+  tone[i]=t;sum+=t;sum2+=t*t;
+ }
+ const mean=sum/pixels.length,sigma=Math.sqrt(Math.max(0,sum2/pixels.length-mean*mean));
+ const raw=normal.slice();
+ for(const i of pixels){
+  // Average directions, not positions, to suppress vertical streaks from
+  // one-pixel steps along the foot of a rock.
+  const x=i%w;
+  let nx=0,ny=0,nz=0,count=0;
+  for(let v=-2;v<=2;v++)for(let u=-2;u<=2;u++){
+   const j=i+u+v*w;
+   if(x+u<0||x+u>=w||!mask[j])continue;
+   nx+=raw[j*3];ny+=raw[j*3+1];nz+=raw[j*3+2];count++;
+  }
+  const top=clamp((tone[i]-mean)/Math.max(28,sigma));
+  nx*=1-.65*top;
+  ny*=1-top;
+  nz=nz*(1-top)+top*count;
+  setNormal(normal,i,nx,ny,nz);
+ }
+}
 // Each occupied sprite pixel contributes a horizontal interval [back,front]
 // at a given height. Projecting all intervals preserves open space below leaves.
 function model(a,p,method){
  const {w,h,d,pixels,mask,root,left,right,crown,span,extent}=a,n=w*h;
- const z=F(n),back=F(n),front=F(n),relief=F(n),normal=F(n*3),volume=method===2;
+ const z=F(n),back=F(n),front=F(n),volume=method===2;
  const k=p.scale/100,thick=p.thick/100,lift=p.lift,mid=(a.minX+a.maxX)/2;
  const foot=volume&&(p.kind==='roof'||p.kind==='rock')?footprint(a):null;
  const smoothed=foot&&p.kind==='rock'?smoothBase(foot,extent):null;
@@ -349,7 +435,6 @@ function model(a,p,method){
     D=local+(rear?-c.length:ledge)-run;
     B=Math.min(D,local-c.length-c.rearLength);
     H=(rear?c.cap:0)+(rear?c.extra:c.cap)*clamp(riseHere/Math.max(.001,height));
-    R=-run-(rear?c.length:0);
    }else if(p.kind==='rock'){
     const rise=Math.max(0,foot[x]-y);
     const blend=clamp(rise/Math.max(1,(foot[x]-a.top[x])*.65));
@@ -365,7 +450,6 @@ function model(a,p,method){
     D=local-run;
     B=local-depth*(1+Math.sqrt(1-v*v));
     H=Math.max(0,rise+delta-run);
-    R=-run;
    }else{
     if(p.kind==='tree'){
      const width=right[y]-left[y]+1;
@@ -385,30 +469,10 @@ function model(a,p,method){
     H=rise+D;
    }
   }
-  z[i]=H*k+lift;back[i]=B;front[i]=D;relief[i]=R;
+  z[i]=H*k+lift;back[i]=B;front[i]=D;
   maxZ=Math.max(maxZ,z[i]);minD=Math.min(minD,B);maxD=Math.max(maxD,D);
  }
- // Smooth only the relief derivatives. Alpha remains pixel-exact.
- const filtered=F(n);
- for(const i of pixels){
-  let sum=0,count=0;
-  for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
-   const j=i+dy*w+dx;
-   if(i%w+dx>=0&&i%w+dx<w&&mask[j]){sum+=relief[j];count++}
-  }
-  filtered[i]=sum/count;
- }
- for(const i of pixels){
-  const x=i%w,sample=j=>mask[j]?filtered[j]:filtered[i];
-  let nx=((x?sample(i-1):filtered[i])-(x<w-1?sample(i+1):filtered[i]))*.5;
-  let ny=(sample(i+w)-sample(i-w))*.5;
-  if(volume&&p.kind==='roof'&&a.roofMask[i]){
-   nx+=(x<mid?-1:1)*p.pitch/36;
-   ny+=.35;
-  }
-  const inv=1/Math.hypot(nx,ny,1);
-  normal[3*i]=nx*inv;normal[3*i+1]=ny*inv;normal[3*i+2]=inv;
- }
+ const normal=roofs?roofNormals(a,roofs,k):surfaceNormals(a,front,z,volume&&p.kind==='rock');
  const r=Math.ceil(Math.max(-minD,maxD))+1,gw=w,gh=r*2+1,ground=F(gw*gh),occupied=new Uint8Array(gw*gh);
  for(const i of pixels){
   const start=Math.round(back[i])+r,end=Math.round(front[i])+r;
@@ -435,17 +499,21 @@ function texture(a,m,key){
  }
  return {w,h,data};
 }
-function lighting(a,m,p){
+function lighting(a,m,p,lightOnly=false){
  const {w,h,pixels}=a,data=new Uint8ClampedArray(w*h*4);
  const angle=p.az*Math.PI/180,e=p.el*Math.PI/180;
  const lx=Math.sin(angle)*Math.cos(e),ly=Math.cos(angle)*Math.cos(e),lz=Math.sin(e);
  for(const i of pixels){
   const N=m.normal;
-  const dot=N[3*i]*lx+N[3*i+1]*ly+N[3*i+2]*lz;
-  const gain=.88+.27*dot+.09*lz;
-  data[4*i]=a.data[4*i]*gain+Math.max(0,dot)*10;
-  data[4*i+1]=a.data[4*i+1]*gain;
-  data[4*i+2]=a.data[4*i+2]*(gain*.84+.16);
+  const direct=clamp(N[3*i]*lx+N[3*i+1]*ly+N[3*i+2]*lz);
+  if(lightOnly){
+   data[4*i]=data[4*i+1]=data[4*i+2]=255*direct;
+  }else{
+   const gain=.68+.62*direct;
+   data[4*i]=a.data[4*i]*gain+direct*10;
+   data[4*i+1]=a.data[4*i+1]*gain;
+   data[4*i+2]=a.data[4*i+2]*(gain*.84+.16);
+  }
   data[4*i+3]=a.data[4*i+3];
  }
  return {w,h,data};
@@ -512,7 +580,7 @@ const channels={original:'原图',alpha:'Alpha',distance:'距离场',surface:'�
 const methods=['接地线','距离场','分层体积'];
 const desc={
  tree:'分别估算树干和树冠的厚度，保留树冠下的空间。观察树影与树根的连接。',
- rock:'沿石堆底边逐列接地，结合轮廓距离估计厚度。开启接地线可检查石块底部。',
+ rock:'沿石堆底边逐列接地，按轮廓距离估计厚度。亮色块辅助判断顶面朝向，可切换到「表面受光」检查。',
  roof:'按墙脚和台阶接地。依据轮廓和颜色推算前后屋顶，未识别到分层时使用单个双坡屋顶。',
  upright:'按距离场限制直立物体的局部厚度。离地高度可模拟角色跳跃。',
  ball:'由不透明区域估算球心和半径。提高离地高度，观察投影分离。'
@@ -586,12 +654,12 @@ function sync(){
  $('play').innerHTML=icon(playing?'pause':'play')+(playing?'暂停旋转':'自动旋转');
  $('guide').textContent=tips[selected][0];$('step').textContent=tips[selected][step+1]+'  ›';
  $('badge').hidden=!channel&&view==='compare';
- $('badge').innerHTML='<span class="dot"></span>'+(channels[channel]||methods[method])+' · '+(channel?methods[method]:view==='lit'?'实时预览':'投影轮廓');
+ $('badge').innerHTML='<span class="dot"></span>'+(channels[channel]||methods[method])+' · '+(channel?methods[method]:view==='light'?'直射光':view==='lit'?'实时预览':'投影轮廓');
  $('compass').hidden=!!channel||view==='compare';
  $('zoom').textContent=Math.round(zoom*100)+'%';
  $('save').disabled=!a;
- $('legend').textContent=channel==='ground'?'俯视 · 上方为后侧':channel==='surface'?'黑 → 白  低 → 高':channel==='distance'?'黑 → 白  边缘 → 内部':channel==='normal'?'RGB · Y 向上':img.resized?'输入已等比缩小':'';
- $('readout').textContent=channel?'指向像素查看数值 · 拖拽平移 · Esc 返回':view==='compare'?'相同光照与比例 · 点击任一画面选用该算法':'拖动太阳改变光向 · 滚轮缩放 · 拖拽平移';
+ $('legend').textContent=channel==='ground'?'俯视 · 上方为后侧':channel==='surface'?'黑 → 白  低 → 高':channel==='distance'?'黑 → 白  边缘 → 内部':channel==='normal'?'世界法线 · X 向右 / Y 向北 / Z 向上':img.resized?'输入已等比缩小':'';
+ $('readout').textContent=channel?'指向像素查看数值 · 拖拽平移 · Esc 返回':view==='compare'?'相同光照与比例 · 点击任一画面选用该算法':view==='light'?'黑 → 白  直射光由弱到强 · 拖动太阳改变光向':'拖动太阳改变光向 · 滚轮缩放 · 拖拽平移';
  $('bg').disabled=!!channel;
  $('stats').textContent=a?'峰值 '+models[method].maxZ.toFixed(1)+' px  /  纵深 '+(models[method].maxD-models[method].minD).toFixed(1)+' px':'请调整轮廓设置';
  schedule();
@@ -626,7 +694,10 @@ function reset(){
  method=2;step=0;grid=line=bg=false;view='lit';channel='';playing=false;home();rebuild();
 }
 function focusMap(key){channel=key;home();if(key)playing=false;sync()}
-function changeView(v){view=v;channel='';home();sync()}
+function changeView(v){
+ if(channel||v==='compare'||view==='compare')home();
+ view=v;channel='';sync();
+}
 $('reset').onclick=reset;
 $('kind').onchange=()=>{p.kind=$('kind').value;method=2;rebuild(false)};
 all('#methods button').forEach((b,i)=>b.onclick=()=>{method=i;rebuild(false)});
@@ -759,9 +830,9 @@ function drawScene(c,m,W,H,box,compare){
  backdrop(c,W,H,bg);
  const [s,ox,oy]=box;
  if(grid)drawGrid(c,W,H,s,ox,oy);
- projection(c,m,W,H,s,ox,oy);
+ if(view!=='light')projection(c,m,W,H,s,ox,oy);
  if(view!=='shadow'){
-  const src=raster(Lab.lighting(a,m,p));
+  const src=raster(Lab.lighting(a,m,p,view==='light'));
   c.imageSmoothingEnabled=false;c.drawImage(src,ox,oy-(a.root+p.lift)*s,a.w*s,a.h*s);
  }
  if(line)mark(c,ox,oy,s,m);
@@ -868,7 +939,7 @@ $('screen').onpointerup=e=>{
 $('screen').onwheel=e=>{e.preventDefault();zoom=Lab.clamp(zoom*Math.exp(-e.deltaY*.0012),.2,8);sync()};
 function exportInfo(){
  const k=$('channel').value,t=$('map-'+k),m=models[method];
- $('exportInfo').textContent=methods[method]+' · '+t.width+' × '+t.height+' px · '+(k==='ground'||k==='surface'?'线性灰度，白色对应 '+Math.max(1,m.maxZ).toFixed(2)+' px。透明区域无几何数据。'+(k==='ground'?'接地线位于第 '+m.r+' 行（从 0 开始），每格保留最高点。':''):k==='normal'?'近似表面法线，绿色通道向上。':k==='distance'?'白色对应距透明边界 '+a.peak.toFixed(2)+' px。':'按当前工作分辨率导出。');
+ $('exportInfo').textContent=methods[method]+' · '+t.width+' × '+t.height+' px · '+(k==='ground'||k==='surface'?'线性灰度，白色对应 '+Math.max(1,m.maxZ).toFixed(2)+' px。透明区域无几何数据。'+(k==='ground'?'接地线位于第 '+m.r+' 行（从 0 开始），每格保留最高点。':''):k==='normal'?'世界空间法线，RGB 对应 X 向右、Y 向北、Z 向上。按 RGB × 2 − 1 解码。':k==='distance'?'白色对应距透明边界 '+a.peak.toFixed(2)+' px。':'按当前工作分辨率导出。');
 }
 $('save').onclick=()=>{if(!a)return;$('channel').value=channel||'surface';exportInfo();$('exports').showModal()};
 $('close').onclick=()=>$('exports').close();$('channel').onchange=exportInfo;
