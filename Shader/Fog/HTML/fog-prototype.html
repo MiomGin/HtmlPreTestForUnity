@@ -15,15 +15,52 @@ canvas{display:block;width:100%}b{position:absolute;top:10px;left:10px;padding:5
 b:nth-of-type(even){left:calc(50% + 10px)}b:nth-of-type(n+3){top:calc(50% + 10px)}
 article.single b{display:none}
 @media(max-width:920px){main{display:block}aside{grid-template-columns:1fr 1fr}header{gap:12px}button{padding:7px 10px}}
+aside{align-items:start}
+details{min-width:0;border-bottom:1px solid #304149;padding-bottom:10px}
+summary{cursor:pointer;color:#94e4d5;font-weight:600}
+details label{margin-top:10px}
+@media(min-width:921px){aside{max-height:calc(100vh - 48px);overflow:auto;position:sticky;top:18px;scrollbar-color:#466268 transparent}section{position:sticky;top:18px}}
+@media(max-width:530px){aside{grid-template-columns:1fr}}
+
+#weatherBar{margin-top:12px}
+#phaseText{margin-top:9px;font-size:13px;color:#92e2d0;font-variant-numeric:tabular-nums}
+select{background:#203138;border:1px solid #466268;border-radius:6px;color:inherit;padding:6px}
+aside [hidden]{display:none}
+.modeRow{display:flex;align-items:center;gap:0 16px;flex-wrap:wrap}
+#advectionOption{gap:7px;color:#92e2d0;cursor:pointer;padding:10px 0}
+#advectionOption[hidden]{display:none}
 </style>
 <header><h1>雾场实验室　<small>FFT / PROTOTYPE</small></h1><div class="tools"><button id="choose">更换底图</button><input id="file" type="file" accept="image/*" hidden><button id="zoom">只看合成</button><button id="play">暂停</button><button id="reset">重置</button></div></header>
-<p>同一片雾被风吹过湖岸时，滚动、卷曲和平流有什么区别？切换模式，观察岸线和雾团的变化。</p>
+<p>流场朝向同步控制位移、拉伸轴和向量方向。雾可独立转向。0° 向右，90° 向上，180° 向左，270° 向下。</p>
+<div class="modeRow">
 <nav></nav>
+<label id="advectionOption" hidden><input type="checkbox" id="advection" checked>使用平流雾场</label>
+</div>
 <main><section><article><canvas></canvas><b>01　原图</b><b>02　驱动流场</b><b>03　雾密度</b><b>04　最终合成</b></article>
-<p id="guide"></p>
-<div class="tools"><button id="still">停风看卷曲</button><button id="pure">冻结形态看平移</button><button id="compare">对照折射</button><button id="step">单步 +1/30 秒</button></div>
+<div id="weatherBar">
+<div class="tools">
+<button id="cycle" class="active">播放完整周期</button>
+<button id="form">开始起雾</button>
+<button id="clearSky">开始散雾</button>
+<button id="empty">清空雾气</button>
+</div>
+<div id="phaseText"></div>
+</div><p id="guide"></p>
+<div class="tools"><button id="still">慢雾看卷曲</button><button id="pure">冻结形态看平移</button><button id="clearFlow">零雾涡流</button><button id="compare">对照折射</button><button id="step">单步 +1/30 秒</button></div>
 <p id="state"></p></section>
-<aside><label>雾颜色<input type="color" id="color" value="#dcf0fa"></label></aside></main>
+<aside><details id="weatherPanel" open>
+<summary>迷雾生命周期</summary>
+<label>生成模式<select id="sourceMode">
+<option value="0">边界输入</option><option value="1">区域凝结</option><option selected value="2">混合模式</option>
+</select></label>
+<label>天气进度<output id="weatherText"></output><input id="weather" type="range" min="0" max="100" step="0.1" value="100"></label>
+<div id="weatherSliders"></div>
+</details>
+<details id="timing" open>
+<summary>天气过渡</summary>
+<div id="durations"></div>
+<label>循环播放<input type="checkbox" id="loop"></label>
+</details><label>雾颜色<input type="color" id="color" value="#dcf0fa"></label></aside></main>
 <script>
 function makeFlow(N){
  const size=N*N,re=new Float64Array(size),im=new Float64Array(size);
@@ -82,54 +119,139 @@ precision highp float;
 varying vec2 uv;
 uniform sampler2D scene,field,history;
 uniform vec3 tint;
-uniform float aspect,wind,phase,travel,dt,eddy,stretch,power,detail,edgeWidth,density,size,coverage,softness,turb,refraction,decay,drift;
+uniform vec2 flowAxis,travel,fogDirection;
+uniform float wind;
+uniform float padding;
+vec2 historyUV(vec2 q){
+ return (q+padding)/(1.+2.*padding);
+}
+uniform float retention,aspect,phase,dt,eddy,stretch,power,detail,edgeWidth,density,size,coverage,softness,turb,refraction,refractionWeight,decay,drift;
 uniform int mode,stage;
-uniform bool single;
+uniform bool single,useHistory;
 vec2 vel(vec2 p){return (texture2D(field,p).rg*255.-128.)/127.;}
 float n(vec2 p){return texture2D(field,p).b;}
 vec2 vortex(vec2 q){
  vec2 e=min(q,1.-q);
  vec2 f=smoothstep(vec2(.16),vec2(1.),e/max(.00001,edgeWidth));
  float mask=edgeWidth==0.?1.:f.x*f.y;
- vec2 p=((q-.5)*vec2(aspect,1.)-vec2(wind,0.))/(eddy*vec2(stretch,1.));
+ // Keep the screen mask fixed. Transform to the moving flow frame.
+ vec2 normal=vec2(-flowAxis.y,flowAxis.x);
+ vec2 centered=(q-.5)*vec2(aspect,1.);
+ vec2 local=vec2(dot(centered,flowAxis),dot(centered,normal));
+ vec2 p=(local-vec2(wind,0.))/(eddy*vec2(stretch,1.));
  vec2 a=cos(phase*.74)*vel(p)+sin(phase*.74)*vel(p+vec2(.43,.31));
  vec2 pb=2.17*p+.13*a+.37;
  vec2 b=cos(phase*1.13)*vel(pb)+sin(phase*1.13)*vel(pb+vec2(.27,.59));
  vec2 pc=4.8*p+.22*b+.14*a;
  vec2 c=cos(phase*1.87)*vel(pc)+sin(phase*1.87)*vel(pc+vec2(.64,.38));
- return power*(.1*a*vec2(1.,.3)+mask*(a+.58*b+detail*.78*c));
+ vec2 localFlow=.1*a*vec2(1.,.3)+mask*(a+.58*b+detail*.78*c);
+ return power*(mat2(flowAxis,normal)*localFlow);
 }
 float mist(vec2 p){
  if(mode==0)return n(p);
- return .58*n(p)+.28*n(p*2.21+vec2(-.65,.15)*travel)+.14*n(p*5.3-vec2(.3,.5)*travel);
+ // Filter only freshly seeded or incoming fog. Keep the mean near 0.5.
+ float soften=stage==0?0.:(1.-retention)*(1.-smoothstep(.30,1.65,size));
+ float broad=n(p)-.5;
+ float medium=n(p*2.21+mat2(-.65,.15,-.15,-.65)*travel)-.5;
+ float fine=n(p*5.3-mat2(.3,.5,-.5,.3)*travel)-.5;
+ vec3 weights=mix(vec3(.58,.28,.14),vec3(.43,.07,.005),soften);
+ return .5+dot(weights,vec3(broad,medium,fine));
+}
+// Pack a scalar in two linear channels. Decode after bilinear sampling.
+vec2 packUnit(float value){
+ float scaled=clamp(value,0.,1.)*255.;
+ return vec2(floor(scaled)/255.,fract(scaled));
+}
+float unpackUnit(vec2 pair){
+ return dot(pair,vec2(1.,1./255.));
+}
+vec2 transport(vec2 flow){
+ return fogDirection*drift*.095+.48*turb*flow;
+}
+uniform int sourceMode;
+uniform float weather,emission,formation,evaporation,humidityScale,humidityWeight,seedLevel;
+
+// Spatial humidity stays anchored to the landscape as clouds move through it.
+float condensation(vec2 q,vec2 scale,float pattern){
+ vec2 site=(q-.5)*scale*humidityScale;
+ float moisture=.72*n(site+vec2(.37,.19))+.28*n(site*2.1+.83);
+ float local=mix(.5,moisture,humidityWeight);
+ float threshold=.85-.7*(.78*local+.22*pattern);
+ float capacity=sourceMode==2?mix(.55,1.,local):1.;
+ return capacity*smoothstep(threshold-.15,threshold+.15,weather);
+}
+vec4 advect(vec2 q,vec2 scale,vec2 flow,vec2 p){
+ float source=mist(p);
+ if(stage==2){
+  float initial=sourceMode==0?seedLevel*emission:condensation(q,scale,source);
+  return vec4(packUnit(source),packUnit(initial));
+ }
+
+ vec2 velocity=transport(flow);
+ vec2 prev=historyUV(q-dt*velocity/scale);
+ bool outside=any(lessThan(prev,vec2(0.)))||any(greaterThan(prev,vec2(1.)));
+ float incoming=sourceMode==1?0.:weather*emission;
+ vec4 previous=texture2D(history,prev);
+ float pattern=outside?source:unpackUnit(previous.rg);
+ float amount=outside?incoming:unpackUnit(previous.ba);
+
+ // Replenish structure even in clear air. New fog can then form locally.
+ vec2 distanceToInlet=mix(1.-q,q,step(vec2(0.),velocity))+padding;
+ float width=padding*.5;
+ vec2 inlet=1.-smoothstep(vec2(0.),vec2(width),distanceToInlet);
+ float rate=dot(inlet,abs(velocity)/scale)*(4./width);
+ float refill=1.-exp(-dt*rate);
+ // Renew structure independently of the fog mass. Zero keeps pure transport.
+ float fineScale=1.-smoothstep(.30,1.65,size);
+ float renewalRate=retention*mix(.08,1.15,fineScale);
+ float structureWeight=1.-exp(-dt*(rate+renewalRate));
+ pattern=mix(pattern,source,structureWeight);
+ amount=mix(amount,incoming,refill);
+
+ if(sourceMode!=0){
+  float target=condensation(q,scale,pattern);
+  float response=target>amount?formation:evaporation;
+  // Carried fog survives longer over dry terrain in hybrid mode.
+  if(sourceMode==2 && target<amount)response*=1.-.75*weather;
+  amount=mix(amount,target,1.-exp(-dt*response));
+  if(target==0. && amount<.001)amount=0.;
+ }
+ if(decay>0. && all(greaterThanEqual(q,vec2(0.))) && all(lessThanEqual(q,vec2(1.)))){
+  amount*=pow(1.-decay,dt);
+ }
+ return vec4(packUnit(pattern),packUnit(amount));
 }
 void main(){
- vec2 q=single||stage!=0?uv:fract(uv*2.);
- if(stage==0&&!single&&uv.x<.5&&uv.y>.5){gl_FragColor=texture2D(scene,q);return;}
+ vec2 q=single?uv:fract(uv*2.);
+ if(stage!=0)q=uv*(1.+2.*padding)-padding;
+
  vec2 scale=vec2(aspect,1.);
  vec2 v=mode<2?vec2(0.):vortex(q);
- vec2 p=((q-.5)*scale-vec2(travel,0.))/size;
- float raw=mist(p+.30*turb*v);
- if(stage!=0){
-  if(stage==1){
-   vec2 prev=q-dt*(vec2(drift*.095,0.)+.48*turb*v)/scale;
-   float old=texture2D(history,prev).r;
-   float feed=.34+3.*(1.-smoothstep(0.,.12,q.x));
-   raw=mix(old*exp(-dt*decay),mist(p),1.-exp(-dt*feed));
-   if(any(lessThan(prev,vec2(0.)))||any(greaterThan(prev,vec2(1.))))raw=mist(p);
-  }
-  gl_FragColor=vec4(raw,raw,raw,1.);return;
- }
+ if(stage==0&&!single&&uv.x<.5&&uv.y>.5){gl_FragColor=texture2D(scene,q);return;}
+ vec2 p=((q-.5)*scale-travel)/size;
+ if(stage!=0){gl_FragColor=advect(q,scale,v,p);return;}
  if(!single&&uv.y>.5){
-  vec2 d=mode<2?vec2(drift*.12,0.):v*turb;
+  vec2 d=mode<2?fogDirection*drift*.12:v*turb;
+  if(useHistory)d=transport(v)*2.;
   gl_FragColor=vec4(.5+d.x,.5+d.y,.19+length(d),1.);return;
  }
- if(mode==3)raw=texture2D(history,q).r;
+ float raw;
+ float opacity=1.;
+ if(useHistory){
+  vec4 cloud=texture2D(history,historyUV(q));
+  raw=unpackUnit(cloud.rg);
+  opacity=unpackUnit(cloud.ba);
+ }else{
+  raw=mist(p+.30*turb*v);
+ }
  float x=1.-coverage;
- float fog=density*smoothstep(x-softness,x+softness,raw);
+ float fog=density*opacity*smoothstep(x-softness,x+softness,raw);
  if(!single&&uv.x<.5){gl_FragColor=vec4(vec3(fog),1.);return;}
- if(mode==4)q+=v*refraction*.16*fog/scale;
- gl_FragColor=vec4(mix(texture2D(scene,q).rgb,tint,fog),1.);
+ if(mode==4){
+  q+=v*refraction*.16*mix(1.,fog,refractionWeight)/scale;
+ }
+ vec3 background=texture2D(scene,q).rgb;
+ gl_FragColor=vec4(mix(background,tint,fog),1.);
 }`;
 </script>
 <script>
@@ -143,7 +265,8 @@ function shader(type,src){
  g.attachShader(prog,s);
 }
 shader(g.VERTEX_SHADER,'attribute vec2 a;varying vec2 uv;void main(){uv=.5*a+.5;gl_Position=vec4(a,0.,1.);}');
-shader(g.FRAGMENT_SHADER,fragment);g.linkProgram(prog);
+shader(g.FRAGMENT_SHADER,fragment);
+g.linkProgram(prog);
 if(!g.getProgramParameter(prog,g.LINK_STATUS))fail(g.getProgramInfoLog(prog));
 g.useProgram(prog);
 const a=g.getAttribLocation(prog,'a');
@@ -158,34 +281,189 @@ function texture(unit,N,data=null){
  g.texImage2D(T,0,g.RGBA,N,N,0,g.RGBA,g.UNSIGNED_BYTE,data);return tex;
 }
 texture(0,1);texture(1,256,makeFlow(256));
-const buffers=[texture(2,512),texture(2,512)],fb=g.createFramebuffer();
+const visibleSize=512, bufferMargin=64;
+const historySize=visibleSize+2*bufferMargin;
+set('padding',bufferMargin/visibleSize);
+const buffers=[texture(2,historySize),texture(2,historySize)],fb=g.createFramebuffer();
 int('scene',0);int('field',1);int('history',2);
-let wind=0,phase=0,travel=0,mode=2,playing=true,single=false,ready=false,seed=true,last=0;
+let wind=0;
+const travel=[0,0];
+function direction(id){
+ const radians=Number($('#'+id).value)*Math.PI/180;
+ return [Math.cos(radians),Math.sin(radians)];
+}
+function advance(offset,axis,distance){
+ offset[0]+=axis[0]*distance;
+ offset[1]+=axis[1]*distance;
+}
+let phase=0,mode=2,playing=true,single=false,ready=false,seed=true,last=0;
 const settings=[
- ['density','雾浓度',0,100,59],['coverage','覆盖率',0,100,51],['softness','边界柔和度',1,50,35],['size','雾团尺度',30,350,165],
- ['drift','雾移动速度',0,300,100],['eddy','涡流尺度',40,250,130],['stretch','水平拉伸',100,400,170],
- ['power','湍流强度',0,100,62],['detail','细节强度',0,100,42],['windRate','流场位移速度',0,300,50],
- ['evolution','涡流演化速度',0,300,65],['edgeWidth','边缘宽度',0,48,23],['turb','雾受涡流影响',0,100,38],
- ['refraction','背景折射',0,100,65],['decay','平流消散率',0,100,5]
+ ['density','雾浓度',0,50,50],['coverage','覆盖率',0,100,51],['softness','边界柔和度',20,50,35],['size','雾团尺度',30,350,165],
+ ['drift','雾移动速度',50,150,100],['fogAngle','雾移动角度',0,360,0],['eddy','涡流尺度',40,250,130],['stretch','沿流向拉伸',100,250,170],
+ ['power','湍流强度',0,100,62],['detail','细节强度',0,100,42],['windRate','流场位移速度',0,100,50],['flowAngle','流场朝向与位移角度',0,360,0],
+ ['evolution','涡流演化速度',0,200,65],['edgeWidth','边缘宽度',0,20,20],['turb','雾受涡流影响',0,100,38],
+ ['refraction','背景折射',0,100,65],['refractionWeight','折射浓度关联度',0,100,100],['retention','雾纹细节保留',0,100,0],['decay','平流消散率（每秒）',0,100,0]
 ];
 const val=k=>$('#'+k).value/100;
 for(const [k,name,min,max,v] of settings){
  $('aside').insertAdjacentHTML('beforeend','<label>'+name+'<output></output><input type="range" id="'+k+'" min="'+min+'" max="'+max+'" value="'+v+'"></label>');
 }
-const guides=['单层雾贴图向右滚动。观察雾团之间的距离是否固定。','三层噪声以不同速度移动。观察重叠处的浓度变化。','FFT 流场只扭曲雾层。暂停后切到混合折射，对比岸线。','每帧沿流场回溯上一帧的雾。切入时重新播种，调高消散率可观察雾团消失。','折射随雾浓度增强。把背景折射调为零，岸线会恢复原状。'];
+const groups=[
+ ['雾层外观',['color','density','coverage','softness','size']],
+ ['雾层运动',['drift','fogAngle']],
+ ['流场形态与范围',['eddy','stretch','power','detail','edgeWidth']],
+ ['流场运动',['flowAngle','windRate','evolution']],
+ ['雾与流场交互',['turb','retention','decay']],
+ ['背景折射',['refraction','refractionWeight']],
+];
+for(const [name,keys] of groups){
+ const group=document.createElement('details');
+ group.open=true;
+ const title=document.createElement('summary');
+ title.textContent=name;
+ group.append(title);
+ for(const key of keys)group.append($('#'+key).closest('label'));
+ $('aside').append(group);
+}
+const fogOnly=new Set([...groups[0][1],...groups[1][1]]);
+const mixedOnly=new Set(['refraction','refractionWeight']);
+const guides=['单层雾贴图向右滚动。观察雾团之间的距离是否固定。','三层噪声以不同速度移动。观察重叠处的浓度变化。','FFT 流场只扭曲雾层。暂停后切到混合折射，对比岸线。','雾团在画外融合后随风进入。环境雾建议保持 0% 消散率，模拟烟气时可逐渐调高。','点击「零雾涡流」可单独观察背景折射。'];
+const climateControls=[
+ ['emission','边界生成率',0,100,100,'%'],
+ ['formation','凝结速度',.1,3,1.2,' /秒'],
+ ['evaporation','蒸发速度',.1,3,.8,' /秒'],
+ ['humidityScale','湿度场频率',.1,1.2,.3,'×'],
+ ['humidityWeight','湿度场影响',0,100,85,'%'],
+ ['rise','起雾时长',1,60,10,' 秒'],
+ ['hold','维持时长',0,90,20,' 秒'],
+ ['fall','散雾时长',1,60,15,' 秒']
+];
+for(const [key,name,min,max,value,unit] of climateControls){
+ const parent=unit===' 秒'?$('#durations'):$('#weatherSliders');
+ const label=document.createElement('label');
+ label.textContent=name;
+ const slider=document.createElement('input');
+ Object.assign(slider,{id:key,type:'range',min,max,step:min===.1 ? .1 : 1,value});
+ label.append(document.createElement('output'),slider);
+ parent.append(label);
+}
+const number=id=>Number($('#'+id).value);
+let weatherLevel=1,seedLevel=1,transition=null;
+function configureClimate(){
+ const sourceMode=number('sourceMode');
+ int('sourceMode',sourceMode);
+ for(const [key,,,,,unit] of climateControls){
+  const input=$('#'+key);
+  input.previousElementSibling.value=input.value+unit;
+  if(unit===' 秒')continue;
+  input.disabled=key==='emission'?sourceMode===1:sourceMode===0;
+  set(key,unit==='%'?val(key):number(key));
+ }
+ $('#guide').textContent=[
+  '按“清空雾气”再起雾，观察雾从迎风侧进入。散雾时清洁空气沿同一路径推进，画外输送会有延迟。',
+  '湿度较高的区域先起雾、后散雾。拖动天气进度可改变凝结范围，雾量随时间响应。',
+  '画外来雾和局部凝结同时生效。将天气进度调到中间，观察雾团跨过干燥区域。'
+ ][sourceMode];
+ if(mode===4){
+  $('#guide').textContent=val('density')===0
+   ? '当前雾浓度为 0%，调高「雾层外观」中的雾浓度即可看到平流雾。'
+   : '折射使用当前平流雾密度。点击「对照折射」可在同一帧比较岸线，关闭「使用平流雾场」可查看即时噪声。';
+ }
+}
+function reportWeather(){
+ const percent=weatherLevel*100;
+ $('#weather').value=percent;
+ $('#weatherText').value=percent.toFixed(1)+'%';
+ const labels={rise:'起雾',hold:'维持',fall:'散雾',flush:'余雾消退'};
+ const state=transition?labels[transition.stage]+' · '+transition.elapsed.toFixed(1)+' / '+transition.duration.toFixed(1)+' 秒':'手动';
+ const inlet=number('sourceMode')===1?'':'　入口雾量 '+Math.round(percent*val('emission'))+'%';
+ $('#form').textContent=weatherLevel===1?'从晴天起雾':'开始起雾';
+ $('#phaseText').textContent=state+'　天气进度 '+percent.toFixed(1)+'%'+inlet;
+}
+function beginStage(stage,cycle){
+ let duration=stage==='flush'?0:number(stage);
+ let target=stage==='rise'||stage==='hold'?1:0;
+ if(stage==='flush'){
+  const [x,y]=direction('fogAngle').map(Math.abs);
+  const width=canvas.width/canvas.height;
+  const sweep=Math.min(width/x,1/y)*1.25/(.095*val('drift'));
+  duration=number('sourceMode')===0?sweep:5/number('evaporation');
+ }else if(stage!=='hold'){
+  duration*=Math.abs(target-weatherLevel);
+ }
+ transition={stage,cycle,start:weatherLevel,target,duration,elapsed:0};
+}
+function advanceWeather(dt){
+ if(!transition||dt===0)return;
+ const current=transition;
+ current.elapsed+=dt;
+ const fraction=current.duration?Math.min(1,current.elapsed/current.duration):1;
+ weatherLevel=current.start+(current.target-current.start)*fraction*fraction*(3-2*fraction);
+ if(fraction===1){
+  weatherLevel=current.target;
+  if(!current.cycle)transition=null;
+  else if(current.stage==='rise')beginStage('hold',true);
+  else if(current.stage==='hold')beginStage('fall',true);
+  else if(current.stage==='fall')beginStage('flush',true);
+  else if($('#loop').checked)beginStage('rise',true);
+  else transition=null;
+ }
+ reportWeather();
+}
+function startWeather(stage){
+ if(stage==='cycle'||stage==='empty'||(stage==='rise'&&weatherLevel===1)){
+  weatherLevel=seedLevel=0;
+  seed=true;
+  transition=null;
+ }
+ if(stage!=='empty'){
+  playing=true;
+  if(stage==='cycle')beginStage('rise',true);
+  else beginStage(stage,false);
+ }
+ refresh();
+}
+$('#cycle').onclick=()=>startWeather('cycle');
+$('#form').onclick=()=>startWeather('rise');
+$('#clearSky').onclick=()=>startWeather('fall');
+$('#empty').onclick=()=>startWeather('empty');
+function resetWeather(){
+ for(const [key,,,,value] of climateControls)$('#'+key).value=value;
+ $('#loop').checked=false;
+ $('#sourceMode').value='2';
+ weatherLevel=seedLevel=1;
+ transition=null;
+}
+const useAdvection=()=>mode===3 || (mode===4 && $('#advection').checked);
+$('#advection').onchange=()=>select(4);
 function select(i){
- if(mode!==i)seed=true;mode=i;
+ if(i!==mode && (i===3 || i===4))$('aside').scrollTop=0;
+ mode=i;
+ const simulated=useAdvection();
+ $('#advectionOption').hidden=i!==4;
+ $('#weatherPanel').hidden=$('#timing').hidden=$('#weatherBar').hidden=!simulated;
  document.querySelectorAll('nav button').forEach((b,j)=>b.classList.toggle('active',i===j));
  $('#guide').textContent=guides[i];
- settings.forEach(([k],j)=>$('#'+k).disabled=(j>=5&&i<2)||(k==='decay'&&i!==3)||(k==='refraction'&&i!==4));
+ for(const [key] of settings){
+  $('#'+key).disabled=(i<2&&!fogOnly.has(key))||
+    ((key==='decay'||key==='retention')&&!simulated)||(mixedOnly.has(key)&&i!==4);
+ }
  refresh();
 }
 ['滚动迷雾','多层噪声','FFT 涡流','平流模拟','混合折射'].forEach((s,i)=>{
  const b=document.createElement('button');b.textContent=s;b.onclick=()=>select(i);$('nav').append(b)
 });
 function refresh(){
+ if(useAdvection()){
+  configureClimate();
+  reportWeather();
+ }
  for(const [k,,min,max] of settings){
-  const el=$('#'+k);el.previousElementSibling.value=max>100?val(k).toFixed(2)+'×':el.value+'%';set(k,val(k))
+  const el=$('#'+k);
+  const angle=k.endsWith('Angle');
+  const multiple=max>100||k==='windRate';
+  el.previousElementSibling.value=angle?el.value+'°':multiple?val(k).toFixed(2)+'×':el.value+'%';
+  if(!angle)set(k,val(k));
  }
  g.uniform3fv(loc('tint'),$('#color').value.slice(1).match(/../g).map(s=>parseInt(s,16)/255));
  $('#play').textContent=playing?'暂停':'继续';
@@ -194,28 +472,69 @@ function refresh(){
 }
 function draw(dt){
  if(!ready)return;
- wind+=dt*.19*val('windRate');phase+=dt*val('evolution');travel+=dt*.095*val('drift');
- set('wind',wind);set('phase',phase);set('travel',travel);set('dt',dt);int('mode',mode);int('single',+single);
- if(mode===3&&(seed||dt)){
+ if(useAdvection()){
+  advanceWeather(dt);
+  set('weather',weatherLevel);
+  set('seedLevel',seedLevel);
+ }
+ const fogAxis=direction('fogAngle');
+ wind+=dt*.19*val('windRate');
+ advance(travel,fogAxis,dt*.095*val('drift'));
+ phase+=dt*val('evolution');
+ set('wind',wind);
+ g.uniform2fv(loc('flowAxis'),direction('flowAngle'));
+ g.uniform2fv(loc('travel'),travel);
+ g.uniform2fv(loc('fogDirection'),fogAxis);
+ set('phase',phase);
+ set('dt',dt);int('mode',mode);int('single',+single);
+ int('useHistory',+useAdvection());
+ if(useAdvection()&&(seed||dt)){
   g.activeTexture(g.TEXTURE2);g.bindTexture(T,buffers[0]);
   g.bindFramebuffer(g.FRAMEBUFFER,fb);g.framebufferTexture2D(g.FRAMEBUFFER,g.COLOR_ATTACHMENT0,T,buffers[1],0);
-  g.viewport(0,0,512,512);int('stage',seed?2:1);g.drawArrays(g.TRIANGLES,0,3);
+  g.viewport(0,0,historySize,historySize);int('stage',seed?2:1);g.drawArrays(g.TRIANGLES,0,3);
   buffers.reverse();g.bindFramebuffer(g.FRAMEBUFFER,null);g.bindTexture(T,buffers[0]);seed=false;
  }
  int('stage',0);g.viewport(0,0,canvas.width,canvas.height);g.drawArrays(g.TRIANGLES,0,3);
 }
-$('aside').oninput=e=>{if(e.target.id==='size'&&mode===3)seed=true;refresh()};
+$('aside').oninput=e=>{
+ if(e.target.id==='weather'){
+  transition=null;
+  weatherLevel=val('weather');
+ }
+ if(e.target.id==='size'){
+  seedLevel=weatherLevel;
+  seed=true;
+ }
+ refresh();
+};
 $('#play').onclick=()=>{playing=!playing;refresh()};
 $('#step').onclick=()=>{playing=false;refresh();draw(1/30)};
 $('#zoom').onclick=()=>{single=!single;$('article').classList.toggle('single',single);$('#zoom').textContent=single?'四窗对照':'只看合成';draw(0)};
 function reset(){
+ resetWeather();
+ $('#advection').checked=true;
  for(const [k,,,,v] of settings)$('#'+k).value=v;
- $('#color').value='#dcf0fa';wind=phase=travel=0;seed=true;playing=true;select(2)
+ $('#color').value='#dcf0fa';wind=0;travel.fill(0);phase=0;seed=true;playing=true;select(3)
 }
 $('#reset').onclick=reset;
-$('#still').onclick=()=>{reset();$('#windRate').value=$('#drift').value=0;refresh()};
+$('#still').onclick=()=>{reset();select(2);$('#windRate').value=0;$('#drift').value=50;refresh()};
 $('#pure').onclick=()=>{reset();$('#evolution').value=0;$('#drift').value=100;$('#detail').value=0;select(0)};
-$('#compare').onclick=()=>{playing=false;select(mode===4?2:4)};
+$('#clearFlow').onclick=()=>{
+ $('#density').value=0;
+ $('#refractionWeight').value=0;
+ $('#refraction').value=50;
+ if(val('power')===0)$('#power').value=62;
+ select(4);
+};
+$('#compare').onclick=()=>{
+ playing=false;
+ if(mode===4){
+  select(useAdvection()?3:2);
+ }else{
+  $('#advection').checked=mode===3;
+  select(4);
+ }
+};
 function load(src){
  const im=new Image();
  im.onload=()=>{
@@ -223,7 +542,7 @@ function load(src){
   const tmp=document.createElement('canvas');canvas.width=tmp.width=Math.max(1,Math.round(k*im.width));canvas.height=tmp.height=Math.max(1,Math.round(k*im.height));
   tmp.getContext('2d').drawImage(im,0,0,tmp.width,tmp.height);
   g.activeTexture(g.TEXTURE0);g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL,true);g.texImage2D(T,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,tmp);
-  set('aspect',canvas.width/canvas.height);ready=seed=true;refresh();
+  set('aspect',canvas.width/canvas.height);ready=seed=true;seedLevel=weatherLevel;refresh();
   if(src.startsWith('blob:'))URL.revokeObjectURL(src);
  };im.onerror=()=>alert('图片无法读取');im.src=src
 }
