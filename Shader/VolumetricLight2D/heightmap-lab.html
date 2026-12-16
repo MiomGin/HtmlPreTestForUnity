@@ -96,7 +96,7 @@ body.drag .stage{outline:3px dashed var(--accent);outline-offset:-5px}
   <div class="tabs" id="views"><button data-v="lit">光影合成</button><button data-v="light" title="仅显示法线与太阳方向计算出的直射光">表面受光</button><button data-v="shadow">仅投影</button><button data-v="compare">算法对比</button></div>
   <div class="group tools">
    <button class="bare" id="grid" title="地面网格" data-icon="grid"></button>
-   <button class="bare" id="line" title="标记接地线" data-icon="line"></button>
+   <button class="bare" id="line" title="标记接地线和屋顶轮廓" data-icon="line"></button>
    <button class="bare" id="bg" title="切换草地和透明背景" data-icon="bg"></button>
    <i class="sep"></i>
    <button class="bare" id="minus" title="缩小" data-icon="minus"></button>
@@ -264,9 +264,83 @@ function smoothBase(foot,extent){
  }
  return base;
 }
-// Recover the front gable hidden by a taller rear section. Continue the
-// two exposed shoulders towards the centre. Fall back to one roof when
-// the silhouette does not have both wings.
+function traceGables(a,l,r){
+ const {w,data,top,bottom,mask,pixels,span,extent,minX,maxX}=a;
+ // Sample short strips of exposed tile along the skyline, including lower
+ // wings. Shaded wings need not share the palette of the central roof.
+ const color=i=>((data[4*i]>>4)<<8)|((data[4*i+1]>>4)<<4)|(data[4*i+2]>>4);
+ const bins=new Uint32Array(4096);
+ let total=0;
+ for(const i of pixels)if((i/w|0)-top[i%w]<span*.09){bins[color(i)]++;total++}
+ const tile=new Uint8Array(mask.length);
+ for(const i of pixels)if(bins[color(i)]>=total*.012)tile[i]=1;
+ const bands=[],gap=Math.max(1,Math.round(span*.014));
+ for(let x=minX;x<=maxX;x++){
+  const runs=[];
+  let start=-1,end=-1;
+  for(let y=top[x];y<=bottom[x]+gap+1;y++){
+   const i=y*w+x;
+   if(y<=bottom[x]&&tile[i]+(x>0?tile[i-1]:0)+(x+1<w?tile[i+1]:0)>=2){
+    if(start<0)start=y;
+    end=y;
+   }else if(start>=0&&y-end>gap){
+    if(end-start+1>span*.05)runs.push([start,end+1]);
+    start=-1;
+   }
+  }
+  bands[x]=runs;
+ }
+ // Look for two continuous tile bands enclosing exposed wall. The
+ // outermost bands belong to the wings, not to the central gable.
+ const mid=(l+r)*.5,main=[],upper=[],joint=[],wings=[];
+ for(let x=minX;x<=maxX;x++){
+  const [first,second]=bands[x];
+  if(!first||first[0]>top[x]+gap)continue;
+  if(x<l||x>r){wings.push([x,first[1]]);continue}
+  if(second&&second[0]-first[1]>span*.055){
+   upper.push([x,first[1]]);joint.push([x,second[0]]);
+  }
+  main.push([x,(second||first)[1]]);
+ }
+ // Fit both halves together. Reject dormers, painted trim and disconnected
+ // details that do not follow a sustained slope on both sides of the ridge.
+ function fit(points){
+  for(let pass=0;pass<2;pass++){
+   let sum=0,sumY=0,xx=0,xy=0,left=0;
+   const n=points.length;
+   for(const [x,y] of points){
+    const d=Math.abs(x-mid);
+    sum+=d;sumY+=y;xx+=d*d;xy+=d*y;
+    if(x<mid)left++;
+   }
+   if(Math.min(left,n-left)<Math.max(3,extent*.035)||n*xx<=sum*sum)return null;
+   const slope=(n*xy-sum*sumY)/(n*xx-sum*sum),peak=(sumY-slope*sum)/n;
+   const line=x=>peak+slope*Math.abs(x-mid);
+   if(pass)return slope>.08&&slope<2?line:null;
+   points=points.filter(([x,y])=>Math.abs(line(x)-y)<span*.028);
+  }
+ }
+ const hall=fit(main),tower=fit(upper),join=fit(joint),wing=fit(wings);
+ if(!hall||!tower||!join||!wing||tower(mid)+gap>=join(mid)||join(mid)+gap>=hall(mid))return null;
+ // The outer ends of the upper eave can touch the hall directly.
+ // Trace these short extensions separately from the visible wall.
+ const wall=upper.filter(([x,y])=>Math.abs(tower(x)-y)<gap*2&&Math.abs(join(x)-bands[x][1][0])<gap*2);
+ if(wall.length<extent*.08)return null;
+ const wallL=wall[0][0],wallR=wall[wall.length-1][0];
+ function extend(start,step){
+  let end=start;
+  for(let x=start+step;x>=l&&x<=r&&Math.abs(x-end)<=gap;x+=step){
+   const [first,second]=bands[x];
+   if(second&&Math.abs(first[1]-tower(x))<gap*2)end=x;
+  }
+  return clamp(end+step*Math.round(gap*.5),l,r);
+ }
+ const roofL=extend(wallL,-1),roofR=extend(wallR,1);
+ const depth=Math.max(hall(l)-top[l],hall(r)-top[r])+gap;
+ return {hall,tower,join,wing,wallL,wallR,roofL,roofR,depth,gap};
+}
+// Prefer measured eaves. If the tile bands are ambiguous, keep the
+// silhouette estimate (two gables with shoulders, one otherwise).
 function roofSections(a,p,foot){
  const {w,top,span,minX,maxX,extent}=a;
  const bases=foot.filter(y=>y>=0).sort();
@@ -293,17 +367,46 @@ function roofSections(a,p,foot){
  while(l<=maxX&&top[l]>=cutoff)l++;
  while(r>=minX&&top[r]>=cutoff)r--;
  const split=a.tier>=0&&r-l>extent*.2&&Math.min(l-minX,maxX-r)>=Math.max(3,extent*.04);
+ const lines=split?traceGables(a,l,r):null;
+ // One facade per wing prevents one-pixel variations at ground level
+ // from changing the slope of every tile above them.
+ function wingFace(from,to){
+  const ys=support.slice(from,to).filter(y=>y>=0).sort();
+  return ys[ys.length>>1]??facade;
+ }
+ const west=lines?wingFace(minX,l):facade,east=lines?wingFace(r+1,maxX+1):facade;
  const leftY=split?top[l-1]:0,rightY=split?top[r+1]:0;
  const slope=split?clamp(((top[minX]-leftY)/(l-minX-1)+(top[maxX]-rightY)/(maxX-r-1))*.5,.12,1):0;
  const centerY=Math.max(a.minY,(leftY+rightY-slope*(r-l+2))*.5);
  for(let x=minX;x<=maxX;x++){
   if(support[x]<0)continue;
-  const rear=split&&x>=l&&x<=r&&top[x]<cutoff;
+  const central=split&&x>=l&&x<=r&&top[x]<cutoff;
+  if(lines){
+   const {hall,wing,join,tower,gap,wallL,wallR,roofL,roofR}=lines;
+   const high=x>=roofL&&x<=roofR;
+   const wall=x>=wallL&&x<=wallR;
+   const face=clamp(central?facade:x<mid?west:east,top[x],support[x]+span*.07);
+   const eave=clamp(central?hall(x)+gap:wing(x),top[x],face);
+   const upper=high?clamp(tower(x)+gap,top[x],eave):top[x];
+   const seam=wall?clamp(join(x),upper,eave):upper;
+   const length=eave-seam,rearLength=upper-top[x];
+   const frontZ=face-eave,extraZ=seam-upper;
+   // The joint with the lower roof fixes the tower's setback even where
+   // the upper eave hides the intervening wall.
+   const setback=high?clamp(eave-join(x),0,eave-upper):0;
+   const ridge=1-Math.abs(x-mid)/Math.max(1,extent*.5);
+   const cap=frontZ*(1+(p.pitch-30)*.004*ridge);
+   const extra=high?(eave-upper-setback)*(1+(p.pitch-30)*.008*ridge):0;
+   const depth=central?Math.max(length,lines.depth):length;
+   columns[x]={face,step:support[x]-face,seam,frontZ,extraZ,cap,extra,length,rearLength,
+    scale:thick,setback,depth,part:central?'hall':'wing'};
+   continue;
+  }
   const wing=x<mid?leftY:rightY;
   const t=clamp(Math.abs(x-mid)/Math.max(1,x<mid?mid-l+1:r+1-mid));
-  const seam=rear?clamp(centerY+(wing-centerY)*t,top[x],support[x]):top[x];
+  const seam=central?clamp(centerY+(wing-centerY)*t,top[x],support[x]):top[x];
   // A projecting step or door belongs only to the foot of the wall.
-  const inset=rear?Math.min(span*.07,(support[x]-seam)*.22):0;
+  const inset=central?Math.min(span*.07,(support[x]-seam)*.22):0;
   const face=clamp(facade,seam,support[x]+inset);
   const wall=face-seam,upper=seam-top[x];
   const length=Math.min(wall*.55,span*(split ? .24 : .38)*thick);
@@ -314,7 +417,7 @@ function roofSections(a,p,foot){
   // receive the largest ridge adjustment, tapering to zero at the eaves.
   const cap=frontZ*(1+(p.pitch-30)*.004*gable);
   const extra=extraZ*(1+(p.pitch-30)*.008*(1-t));
-  columns[x]={face,step:support[x]-face,seam,frontZ,extraZ,cap,extra,length,rearLength};
+  columns[x]={face,step:support[x]-face,seam,frontZ,extraZ,cap,extra,length,rearLength,scale:1,setback:length,depth:length+rearLength};
  }
  return columns;
 }
@@ -331,7 +434,7 @@ function roofNormals(a,columns,k){
  const mid=(minX+maxX)*.5,radius=Math.max(1,Math.round(extent*.04));
  function slopes(rear){
   return columns.map((c,x)=>{
-   const same=j=>columns[j]&&(j<mid)===(x<mid)&&(!rear||columns[j].rearLength>0)
+   const same=j=>columns[j]&&columns[j].part===c.part&&(j<mid)===(x<mid)&&(!rear||columns[j].rearLength>0)
     &&Math.abs(columns[j].face-c.face)<=2;
    let l=x,r=x;
    while(x-l<radius&&same(l-1))l--;
@@ -430,10 +533,10 @@ function model(a,p,method){
     const ledge=rear||!step?0:step*clamp(1-(c.face+step-y)/(1.5*Math.abs(step)));
     const riseHere=Math.max(0,(rear?c.seam:c.face+ledge)-y);
     const run=Math.max(0,riseHere-height);
-    // The rear wall continues down behind the front hall. Sweep both
-    // depths below the first roof so the ground footprint stays solid.
-    D=local+(rear?-c.length:ledge)-run;
-    B=Math.min(D,local-c.length-c.rearLength);
+    // The tower occupies just its own depth above the lower roof.
+    // Below it the hall continues behind the occluded part of the wall.
+    D=local+(rear?-c.setback*c.scale:ledge)-run*c.scale;
+    B=Math.min(D,local-(rear?c.setback+c.rearLength:c.depth)*c.scale);
     H=(rear?c.cap:0)+(rear?c.extra:c.cap)*clamp(riseHere/Math.max(.001,height));
    }else if(p.kind==='rock'){
     const rise=Math.max(0,foot[x]-y);
@@ -480,7 +583,7 @@ function model(a,p,method){
    const j=y*w+i%w;ground[j]=Math.max(ground[j],z[i]);occupied[j]=1;
   }
  }
- return {method,foot,z,back,front,normal,maxZ,ground,occupied,gw,gh,r,minD,maxD};
+ return {method,foot,roofs,z,back,front,normal,maxZ,ground,occupied,gw,gh,r,minD,maxD};
 }
 function texture(a,m,key){
  const plan=key==='ground',w=plan?m.gw:a.w,h=plan?m.gh:a.h;
@@ -581,7 +684,7 @@ const methods=['接地线','距离场','分层体积'];
 const desc={
  tree:'分别估算树干和树冠的厚度，保留树冠下的空间。观察树影与树根的连接。',
  rock:'沿石堆底边逐列接地，按轮廓距离估计厚度。亮色块辅助判断顶面朝向，可切换到「表面受光」检查。',
- roof:'按墙脚和台阶接地。依据轮廓和颜色推算前后屋顶，未识别到分层时使用单个双坡屋顶。',
+ roof:'按墙脚和台阶接地。瓦片分区不明确，按外轮廓估算屋顶。开启接地线可检查屋檐。',
  upright:'按距离场限制直立物体的局部厚度。离地高度可模拟角色跳跃。',
  ball:'由不透明区域估算球心和半径。提高离地高度，观察投影分离。'
 };
@@ -646,6 +749,9 @@ function sync(){
  $('root').textContent=a?(models[method].foot?'沿底边 · 基准 ':'接地行 ')+a.root+' px':'未检测到轮廓';
  $('maskInfo').textContent=a?'剔除 '+a.removed+' 个小区域像素。接地行从顶部向下计数。'+(img.resized?'输入已等比缩小。':''):'请降低 Alpha 阈值或最小连通区域。';
  $('explain').textContent=method===0?'按像素到接地线的垂直距离估算高度，所有像素位于同一平面。':method===1?'计算像素到最近透明边界的欧氏距离，按球面曲线估计局部厚度。':desc[p.kind];
+ if(models[method]?.roofs?.some(c=>c.part)){
+  $('explain').textContent='已按瓦片分出三组屋顶。开启接地线可查看轮廓，蓝色为上层，红色为主体，金色为两侧低屋顶。';
+ }
  all('.swatch').forEach(b=>on(b,b.dataset.key===selected));
  all('#methods button').forEach((b,i)=>on(b,i===method));
  all('#views button').forEach(b=>on(b,!channel&&b.dataset.v===view));
@@ -772,6 +878,31 @@ function backdrop(c,W,H,neutral){
  c.fillStyle='#171a20';c.fillRect(0,0,W,H);c.fillStyle='#1e2229';
  for(let y=0;y<H;y+=16)for(let x=(y%32?16:0);x<W;x+=32)c.fillRect(x,y,16,16);
 }
+// Follow the same per-column seams as the normal and projection passes.
+function markRoofs(c,ox,oy,s,columns){
+ const mid=Math.round((a.minX+a.maxX)/2);
+ c.setLineDash([]);c.lineWidth=1.7;c.lineJoin='round';
+ for(const [part,color] of [['wing','#ffc648'],['hall','#ff4040'],['tower','#308aff']]){
+  const high=part==='tower';
+  const inside=b=>b&&(high?b.rearLength>0:(b.part||'hall')===part&&b.length>0);
+  const top=x=>high?a.top[x]:columns[x].seam;
+  const bottom=x=>top(x)+(high?columns[x].rearLength:columns[x].length);
+  c.strokeStyle=color;c.beginPath();
+  for(let x=a.minX;x<=a.maxX;x++){
+   if(!inside(columns[x]))continue;
+   const first=x;
+   while(x<a.maxX&&inside(columns[x+1]))x++;
+   c.moveTo(ox+first*s,oy+top(first)*s);
+   for(let j=first;j<=x;j++)c.lineTo(ox+(j+.5)*s,oy+top(j)*s);
+   for(let j=x;j>=first;j--)c.lineTo(ox+(j+.5)*s,oy+bottom(j)*s);
+   c.closePath();
+   if(first<mid&&mid<x){
+    c.moveTo(ox+mid*s,oy+top(mid)*s);c.lineTo(ox+mid*s,oy+bottom(mid)*s);
+   }
+  }
+  c.stroke();
+ }
+}
 function mark(c,x,y,s,m){
  c.save();c.lineWidth=1;c.setLineDash([6,4]);c.strokeStyle='#fff5ba';
  c.shadowColor='#232515';c.shadowBlur=2;c.beginPath();c.moveTo(x-10,y+.5);c.lineTo(x+a.w*s+10,y+.5);c.stroke();
@@ -786,6 +917,9 @@ function mark(c,x,y,s,m){
   }
   c.stroke();
  }else{c.fillStyle='#ffca76';c.fillRect(x+a.w*s/2-3,y-3,6,6)}
+ if(m.roofs&&channel!=='ground'&&(channel||view!=='shadow')){
+  markRoofs(c,x,y-(a.root+(channel?0:p.lift))*s,s,m.roofs);
+ }
  c.restore();
 }
 function drawGrid(c,W,H,S,ox,oy){
