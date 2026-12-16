@@ -240,12 +240,93 @@ function analyze(img,p){
  }
  return {w,h,mask,data,pixels,d,peak,base,root,minY,maxY,minX,maxX,left,right,top,bottom,counts,crown,extent,span,removed,roofMask,tier,center,radius};
 }
+// In this oblique projection a ground point has image Y = root + depth.
+// A projecting doorway changes the footprint, not the height of all walls.
+function footprint(a){
+ const foot=F(a.w).fill(-1);
+ for(let x=a.minX;x<=a.maxX;x++){
+  if(a.bottom[x]>=0)foot[x]=clamp(a.bottom[x]+a.root-a.base,a.top[x],a.h-1);
+ }
+ return foot;
+}
+// Smooth the interior of a pile, preserving its exact lower outline at z=0.
+function smoothBase(foot,extent){
+ const base=foot.slice(),r=Math.max(1,Math.round(extent*.14));
+ for(let x=0;x<foot.length;x++){
+  if(foot[x]<0)continue;
+  let sum=0,weight=0;
+  for(let j=Math.max(0,x-r);j<=Math.min(foot.length-1,x+r);j++){
+   if(foot[j]<0)continue;
+   const w=r+1-Math.abs(j-x);
+   sum+=foot[j]*w;weight+=w;
+  }
+  base[x]=sum/weight;
+ }
+ return base;
+}
+// Recover the front gable hidden by a taller rear section. Continue the
+// two exposed shoulders towards the centre. Fall back to one roof when
+// the silhouette does not have both wings.
+function roofSections(a,p,foot){
+ const {w,top,span,minX,maxX,extent}=a;
+ const bases=foot.filter(y=>y>=0).sort();
+ const facade=bases[bases.length>>1];
+ // A short overhang ends above the adjacent wall. Borrow the wall plane
+ // for its height, but exclude it from the outline touching the ground.
+ const support=foot.slice();
+ for(const side of [1,-1]){
+  const edge=side===1?minX:maxX;
+  for(let j=1;j<=extent*.06;j++){
+   const x=edge+side*j;
+   if(foot[x]<0||foot[x-side]<0)break;
+   if(foot[x]-foot[x-side]<Math.max(3,span*.085))continue;
+   if(foot[x]-top[x]<span*.28)break;
+   for(let i=edge;i!==x;i+=side){
+    support[i]=foot[x];foot[i]=-1;
+   }
+   break;
+  }
+ }
+ const columns=new Array(w),mid=(minX+maxX)*.5,thick=p.thick/100;
+ const cutoff=a.tier-span*.12;
+ let l=minX,r=maxX;
+ while(l<=maxX&&top[l]>=cutoff)l++;
+ while(r>=minX&&top[r]>=cutoff)r--;
+ const split=a.tier>=0&&r-l>extent*.2&&Math.min(l-minX,maxX-r)>=Math.max(3,extent*.04);
+ const leftY=split?top[l-1]:0,rightY=split?top[r+1]:0;
+ const slope=split?clamp(((top[minX]-leftY)/(l-minX-1)+(top[maxX]-rightY)/(maxX-r-1))*.5,.12,1):0;
+ const centerY=Math.max(a.minY,(leftY+rightY-slope*(r-l+2))*.5);
+ for(let x=minX;x<=maxX;x++){
+  if(support[x]<0)continue;
+  const rear=split&&x>=l&&x<=r&&top[x]<cutoff;
+  const wing=x<mid?leftY:rightY;
+  const t=clamp(Math.abs(x-mid)/Math.max(1,x<mid?mid-l+1:r+1-mid));
+  const seam=rear?clamp(centerY+(wing-centerY)*t,top[x],support[x]):top[x];
+  // A projecting step or door belongs only to the foot of the wall.
+  const inset=rear?Math.min(span*.07,(support[x]-seam)*.22):0;
+  const face=clamp(facade,seam,support[x]+inset);
+  const wall=face-seam,upper=seam-top[x];
+  const length=Math.min(wall*.55,span*(split ? .24 : .38)*thick);
+  const rearLength=Math.min(upper*.7,span*.19*thick);
+  const frontZ=wall-length,extraZ=upper-rearLength;
+  const gable=1-Math.abs(x-mid)/Math.max(1,extent*.5);
+  // Keep both floors fixed when changing the pitch. The central columns
+  // receive the largest ridge adjustment, tapering to zero at the eaves.
+  const cap=frontZ*(1+(p.pitch-30)*.004*gable);
+  const extra=extraZ*(1+(p.pitch-30)*.008*(1-t));
+  columns[x]={face,step:support[x]-face,seam,frontZ,extraZ,cap,extra,length,rearLength};
+ }
+ return columns;
+}
 // Each occupied sprite pixel contributes a horizontal interval [back,front]
 // at a given height. Projecting all intervals preserves open space below leaves.
 function model(a,p,method){
  const {w,h,d,pixels,mask,root,left,right,crown,span,extent}=a,n=w*h;
  const z=F(n),back=F(n),front=F(n),relief=F(n),normal=F(n*3),volume=method===2;
  const k=p.scale/100,thick=p.thick/100,lift=p.lift,mid=(a.minX+a.maxX)/2;
+ const foot=volume&&(p.kind==='roof'||p.kind==='rock')?footprint(a):null;
+ const smoothed=foot&&p.kind==='rock'?smoothBase(foot,extent):null;
+ const roofs=volume&&p.kind==='roof'?roofSections(a,p,foot):null;
  let maxZ=0,minD=0,maxD=0;
  for(const i of pixels){
   const x=i%w,y=i/w|0,rise=Math.max(0,root-y);
@@ -255,27 +336,44 @@ function model(a,p,method){
    R=Math.sqrt(d[i]*(2*a.peak-d[i]))*thick;
    D=R*clamp(rise/Math.max(1,span*.1));H=rise+D;B=-R;
   }else if(volume){
-   const width=right[y]-left[y]+1;
-   const u=(2*x-left[y]-right[y])/width;
-   const half=width*.5*Math.sqrt(Math.max(0,1-u*u));
-   if(p.kind==='roof'){
-    const full=Math.max(1,root-a.top[x]);
-    const gable=1-Math.min(1,Math.abs(x-mid)/Math.max(1,extent*.5));
-    const tier=a.tier>=0&&a.top[x]<a.tier-span*.12;
-    const ridgeDepth=Math.min(full*.58,span*(tier ? .34 : .22)*thick);
-    // Place the estimated eave below the ridge according to the gable pitch.
-    const eave=Math.min(full-ridgeDepth,Math.max(0,full-ridgeDepth-span*p.pitch/100*gable));
-    const t=clamp((rise-eave)/Math.max(1,full-eave));
-    D=-t*ridgeDepth;B=-2*ridgeDepth-D;
-    H=Math.max(0,rise+D);
-    R=D+(a.roofMask[i]?1:0);
+   if(roofs){
+    const c=roofs[x],local=c.face-root;
+    const rear=y<c.seam;
+    const height=rear?c.extraZ:c.frontZ;
+    const step=c.step;
+    const ledge=rear||!step?0:step*clamp(1-(c.face+step-y)/(1.5*Math.abs(step)));
+    const riseHere=Math.max(0,(rear?c.seam:c.face+ledge)-y);
+    const run=Math.max(0,riseHere-height);
+    // The rear wall continues down behind the front hall. Sweep both
+    // depths below the first roof so the ground footprint stays solid.
+    D=local+(rear?-c.length:ledge)-run;
+    B=Math.min(D,local-c.length-c.rearLength);
+    H=(rear?c.cap:0)+(rear?c.extra:c.cap)*clamp(riseHere/Math.max(.001,height));
+    R=-run-(rear?c.length:0);
+   }else if(p.kind==='rock'){
+    const rise=Math.max(0,foot[x]-y);
+    const blend=clamp(rise/Math.max(1,(foot[x]-a.top[x])*.65));
+    const delta=clamp((smoothed[x]-foot[x])*blend*blend*(3-2*blend),-rise*.18,rise*.18);
+    const local=foot[x]-root+delta;
+    const full=Math.max(1,smoothed[x]-a.top[x]);
+    const v=clamp((rise+delta)/full);
+    // Let the crown recede from the base. Local edge distance preserves
+    // the separate lobes of a pile without inflating a whole scanline.
+    const depth=full*.36*thick;
+    const bevel=clamp((d[i]-1)/Math.max(1,a.peak-1));
+    const run=depth*v*(1-.52*bevel);
+    D=local-run;
+    B=local-depth*(1+Math.sqrt(1-v*v));
+    H=Math.max(0,rise+delta-run);
+    R=-run;
    }else{
     if(p.kind==='tree'){
+     const width=right[y]-left[y]+1;
+     const u=(2*x-left[y]-right[y])/width;
+     const half=width*.5*Math.sqrt(Math.max(0,1-u*u));
      const trunk=y>crown;
      const section=Math.sqrt(Math.max(0,a.radius[y]**2-(x-a.center[y])**2));
      R=trunk?half:Math.min(section*.38+d[i]*.65,extent*.31);
-    }else if(p.kind==='rock'){
-     R=.6*half+.4*Math.sqrt(d[i]*(2*a.peak-d[i]));
     }else if(p.kind==='ball'){
      const rad=Math.min(extent,span+1)*.5;
      R=Math.sqrt(Math.max(0,rad*rad-(x-mid)**2-(y-a.base+rad)**2));
@@ -318,7 +416,7 @@ function model(a,p,method){
    const j=y*w+i%w;ground[j]=Math.max(ground[j],z[i]);occupied[j]=1;
   }
  }
- return {method,z,back,front,normal,maxZ,ground,occupied,gw,gh,r,minD,maxD};
+ return {method,foot,z,back,front,normal,maxZ,ground,occupied,gw,gh,r,minD,maxD};
 }
 function texture(a,m,key){
  const plan=key==='ground',w=plan?m.gw:a.w,h=plan?m.gh:a.h;
@@ -414,8 +512,8 @@ const channels={original:'原图',alpha:'Alpha',distance:'距离场',surface:'�
 const methods=['接地线','距离场','分层体积'];
 const desc={
  tree:'分别估算树干和树冠的厚度，保留树冠下的空间。观察树影与树根的连接。',
- rock:'结合轮廓距离与圆形截面估计岩石厚度，让边缘自然收窄。',
- roof:'依据轮廓展宽与高处的主色推测屋顶分层，沿纵深构造双坡。屋脊为近似值。',
+ rock:'沿石堆底边逐列接地，结合轮廓距离估计厚度。开启接地线可检查石块底部。',
+ roof:'按墙脚和台阶接地。依据轮廓和颜色推算前后屋顶，未识别到分层时使用单个双坡屋顶。',
  upright:'按距离场限制直立物体的局部厚度。离地高度可模拟角色跳跃。',
  ball:'由不透明区域估算球心和半径。提高离地高度，观察投影分离。'
 };
@@ -477,7 +575,7 @@ function sync(){
  }
  $('kind').value=p.kind;
  $('fileName').textContent=img.name+' · '+img.w+' × '+img.h;$('fileName').title=img.name;
- $('root').textContent=a?'接地行 '+a.root+' px':'未检测到轮廓';
+ $('root').textContent=a?(models[method].foot?'沿底边 · 基准 ':'接地行 ')+a.root+' px':'未检测到轮廓';
  $('maskInfo').textContent=a?'剔除 '+a.removed+' 个小区域像素。接地行从顶部向下计数。'+(img.resized?'输入已等比缩小。':''):'请降低 Alpha 阈值或最小连通区域。';
  $('explain').textContent=method===0?'按像素到接地线的垂直距离估算高度，所有像素位于同一平面。':method===1?'计算像素到最近透明边界的欧氏距离，按球面曲线估计局部厚度。':desc[p.kind];
  all('.swatch').forEach(b=>on(b,b.dataset.key===selected));
@@ -603,10 +701,21 @@ function backdrop(c,W,H,neutral){
  c.fillStyle='#171a20';c.fillRect(0,0,W,H);c.fillStyle='#1e2229';
  for(let y=0;y<H;y+=16)for(let x=(y%32?16:0);x<W;x+=32)c.fillRect(x,y,16,16);
 }
-function mark(c,x,y,w,h){
+function mark(c,x,y,s,m){
  c.save();c.lineWidth=1;c.setLineDash([6,4]);c.strokeStyle='#fff5ba';
- c.shadowColor='#232515';c.shadowBlur=2;c.beginPath();c.moveTo(x,y+.5);c.lineTo(x+w,y+.5);c.stroke();
- c.fillStyle='#ffca76';c.fillRect(x+w/2-3,y-3,6,6);c.restore();
+ c.shadowColor='#232515';c.shadowBlur=2;c.beginPath();c.moveTo(x-10,y+.5);c.lineTo(x+a.w*s+10,y+.5);c.stroke();
+ if(m.foot){
+  c.setLineDash([]);c.strokeStyle='#ffca76';c.lineWidth=2;c.beginPath();
+  for(let j=a.minX;j<=a.maxX;j++){
+   if(m.foot[j]<0)continue;
+   const v=y+(m.foot[j]-a.root+.5)*s;
+   if(j===a.minX||m.foot[j-1]<0)c.moveTo(x+j*s,v);
+   else c.lineTo(x+j*s,v);
+   c.lineTo(x+(j+1)*s,v);
+  }
+  c.stroke();
+ }else{c.fillStyle='#ffca76';c.fillRect(x+a.w*s/2-3,y-3,6,6)}
+ c.restore();
 }
 function drawGrid(c,W,H,S,ox,oy){
  c.beginPath();const span=Math.max(16,S*16);
@@ -655,7 +764,7 @@ function drawScene(c,m,W,H,box,compare){
   const src=raster(Lab.lighting(a,m,p));
   c.imageSmoothingEnabled=false;c.drawImage(src,ox,oy-(a.root+p.lift)*s,a.w*s,a.h*s);
  }
- if(line)mark(c,ox-10,oy,a.w*s+20,H);
+ if(line)mark(c,ox,oy,s,m);
  if(compare){
   const label=methods[m.method],active=m.method===method;
   c.font='bold 13px "Microsoft YaHei", sans-serif';const len=c.measureText(label).width+26;
@@ -713,7 +822,7 @@ function draw(){
   mapRect={x,y,s,w:map.width,h:map.height};
   c.drawImage(map,x,y,map.width*s,map.height*s);
   if(grid)drawGrid(c,W,H,s,x,y);
-  if(line)mark(c,x,y+(channel==='ground'?models[method].r:a.root)*s,map.width*s,H);
+  if(line)mark(c,x,y+(channel==='ground'?models[method].r:a.root)*s,s,models[method]);
  }else if(view==='compare'){
   const w=(W-4)/3,box=bounds(w,H);
   c.fillStyle='#17191e';c.fillRect(0,0,W,H);
