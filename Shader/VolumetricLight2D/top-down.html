@@ -1,0 +1,785 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>林间光影 · 斜俯视 2D 光照</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--gold:#ffce82;--muted:#a1b0af;--line:#303d3e}
+body{background:#101617;color:#ecf0e9;font:14px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;margin:0}
+main{width:min(95%,1400px,calc(133vh + 230px));margin:clamp(12px,3vh,36px) auto}
+header,.row,nav,.actions,footer,.presets,label,summary{display:flex;align-items:center;gap:10px}
+header,.row,footer,label{justify-content:space-between}
+header{margin-bottom:20px}
+h1,h2,p{margin:0}
+h1{font-size:24px;letter-spacing:.07em;line-height:1.3}
+h2{font-size:15px;font-weight:600}
+small,output,b{color:var(--gold);font:13px ui-monospace,Consolas,monospace}
+small{font-size:11px;letter-spacing:.14em}
+button{font:inherit;color:inherit;background:#202a2b;border:1px solid #344141;border-radius:7px;padding:7px 13px;cursor:pointer;white-space:nowrap}
+button:hover{border-color:var(--gold);color:var(--gold)}
+button[aria-pressed=true]{color:#282318;background:var(--gold);border-color:var(--gold);font-weight:600}
+button:focus-visible,canvas:focus-visible,summary:focus-visible{outline:2px solid var(--gold)}
+.workspace{display:grid;grid-template-columns:minmax(0,1fr) 294px;gap:20px}
+.stage{min-width:0}
+nav{gap:4px;flex-wrap:wrap;margin-bottom:12px}
+nav button{background:transparent;color:var(--muted);border-color:transparent;padding:6px 13px}
+nav button[aria-pressed=true]{color:var(--gold);background:#373127;border-color:#544835}
+canvas{display:block;width:100%;image-rendering:pixelated;border-radius:10px;touch-action:none;cursor:crosshair;background:#212c2a}
+footer{color:var(--muted);font-size:13px;margin-top:12px}
+aside{border-radius:12px;background:#192223;border:1px solid var(--line);align-self:start;padding:18px;display:grid;gap:15px}
+section{display:grid;gap:13px}
+section+section{border-top:1px solid var(--line);padding-top:15px}
+.presets{gap:6px}
+.presets button{flex:1;padding:6px 4px;font-size:13px}
+label{flex-wrap:wrap;gap:7px;color:#d4dddb;font-size:13px}
+input{margin:0;cursor:pointer;accent-color:var(--gold)}
+input[type=range]{appearance:none;width:100%;height:5px;border-radius:4px;background:linear-gradient(90deg,#daa862 var(--p),#3b4747 var(--p));margin:4px 0 5px}
+input::-webkit-slider-thumb{appearance:none;background:#ffda9a;border-radius:50%;width:13px;height:13px}
+.switches{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.switches label{justify-content:flex-start;cursor:pointer}
+#bearing{display:inline-block;font-size:19px;line-height:1}
+#hint{margin:11px 0 0;color:#b5c6c3;font-size:13px}
+#hint::before{content:"";display:inline-block;width:5px;height:5px;background:var(--gold);border-radius:50%;vertical-align:middle;margin-right:8px}
+.camera{display:flex;margin-right:12px}
+.camera button:first-child{border-radius:7px 0 0 7px}
+.camera button:last-child{border-radius:0 7px 7px 0}
+@media(max-width:640px){header{align-items:start;flex-direction:column}.actions{width:100%}.camera{margin-right:auto}}
+@media(max-width:1000px){
+.workspace{grid-template-columns:1fr;gap:14px}
+aside{grid-template-columns:1fr 1fr}
+section+section{border:0;padding:0}
+.switches{grid-column:1/-1;grid-template-columns:repeat(4,1fr)}
+}
+@media(max-width:600px){
+h1{font-size:20px}header{margin-bottom:12px}header svg{display:none}
+button,nav button{font-size:12px;padding:6px 8px}
+aside{padding:14px;grid-template-columns:1fr}
+.switches{grid-template-columns:1fr 1fr}
+.actions{gap:5px}footer{font-size:12px;align-items:start;flex-wrap:wrap}
+}
+</style>
+<main>
+<header>
+<div class="row">
+<svg width="46" height="46" viewBox="0 0 46 46" fill="none" stroke="#ffce82" stroke-width="2" aria-hidden="true">
+<path d="M4 26h38M9 32h28M16 38h14M12 26a11 11 0 0 1 22 0M23 4v6M7 10l5 5M39 10l-5 5M2 19l5 1M44 19l-5 1"/></svg>
+<div><small>LIGHT STUDY / 02</small><h1>林间光影</h1></div>
+</div>
+<div class="actions"><div class="camera"><button aria-pressed="true">斜俯视</button><button aria-pressed="false">纯俯视</button></div><button id="pause">暂停动态</button><button id="reset">重置</button></div>
+</header>
+<div class="workspace">
+<div class="stage">
+<nav aria-label="渲染视图">
+<button>合成画面</button><button>原色</button><button>高度图</button><button>受光图</button><button>空气散射</button>
+</nav>
+<canvas width="448" height="304" tabindex="0" aria-label="森林光影场景，点击空地或用方向键移动青色石柱"></canvas>
+<footer><span>点击空地或拖动青色石柱 · 方向键微调</span><span id="length"></span></footer>
+<p id="hint"></p>
+</div>
+<aside>
+<section>
+<div class="row"><h2>太阳光</h2><small>平行光</small></div>
+<div class="presets"><button>晨雾</button><button>正午</button><button>斜阳</button></div>
+<label><span>太阳方位　<b id="bearing">↑</b></span><output></output><input id="az" type="range" min="0" max="360" value="309" data-unit="°"></label>
+<label>太阳高度角<output></output><input id="elev" type="range" min="12" max="90" value="28" data-unit="°"></label>
+</section>
+<section>
+<h2>高度与大气</h2>
+<label>石柱高度<output></output><input id="height" type="range" min="0.5" max="8" step="0.1" value="4.5" data-unit=" m"></label>
+<label>半影宽度<output></output><input id="soft" type="range" min="0" max="100" value="50" data-unit="%"></label>
+<label>雾密度<output></output><input id="fog" type="range" min="0" max="100" value="48" data-unit="%"></label>
+<label>散射强度<output></output><input id="scatter" type="range" min="0" max="150" value="82" data-unit="%"></label>
+</section>
+<section class="switches">
+<label><input id="shadows" type="checkbox" checked>太阳投影</label>
+<label><input id="ao" type="checkbox" checked>接触阴影</label>
+<label><input id="shine" type="checkbox" checked>表面高光</label>
+<label><input id="air" type="checkbox" checked>分层体积光</label>
+</section>
+</aside>
+</div>
+</main>
+<script>
+'use strict'
+const $=id=>document.getElementById(id)
+const canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d',{alpha:false})
+const W=canvas.width,H=canvas.height,N=W*H, METER=10, LAYERS=8
+let tilted=true,scaleY=1,lift=0,image,pixels
+const cameras=[...document.querySelectorAll('.camera button')]
+function configureCamera(oblique){
+  tilted=oblique
+  scaleY=tilted ? .86 : 1
+  lift=tilted ? .88 : 0
+  canvas.height=Math.round(H*scaleY)
+  image=ctx.createImageData(W,canvas.height)
+  pixels=image.data
+  cameras.forEach((b,i)=>b.setAttribute('aria-pressed',tilted===(i===0)))
+}
+configureCamera(true)
+const field=()=>new Float32Array(N)
+const clamp=(v,lo=0,hi=1)=>Math.max(lo,Math.min(v,hi))
+const tau=Math.PI*2
+let seed=874
+function random(){
+  seed=(Math.imul(1664525,seed)+1013904223)>>>0
+  return seed/4294967296
+}
+const lattice=Float32Array.from({length:65536},random)
+function noise(x,y){
+  const i=Math.floor(x),j=Math.floor(y),u=x-i,v=y-j
+  const a=i&255,b=(i+1)&255,c=(j&255)*256,d=((j+1)&255)*256
+  return (lattice[c+a]*(1-u)+lattice[c+b]*u)*(1-v)+(lattice[d+a]*(1-u)+lattice[d+b]*u)*v
+}
+// XY is the ground plane. One metre in all three axes is 10 pixels.
+const rgb=new Uint32Array(N), topZ=field(), bottomZ=field(), trunk=field()
+const contact=field().fill(1), gloss=field(), water=new Uint8Array(N)
+function tint(color,f){
+  return (clamp((color>>16)*f,0,255)<<16)|(clamp(((color>>8)&255)*f,0,255)<<8)|clamp((color&255)*f,0,255)
+}
+function paint(i,color,z=0,g=0.02,base=0){
+  if(topZ[i]>z)return
+  rgb[i]=color
+  topZ[i]=z
+  bottomZ[i]=base
+  gloss[i]=g
+  water[i]=0
+}
+function area(cx,cy,r,visit){
+  for(let y=Math.max(0,Math.floor(cy-r));y<=Math.min(H-1,cy+r);y++)
+    for(let x=Math.max(0,Math.floor(cx-r));x<=Math.min(W-1,cx+r);x++)
+      visit(y*W+x,x-cx,y-cy)
+}
+function creek(y){return 353+21*Math.sin(y/39)+8*Math.cos(y/20)}
+function trail(x){return 156+30*Math.cos(x/57)+16*Math.sin(x/38)}
+const X=204,Y=148
+
+function terrain(){
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+    const i=y*W+x
+    const n=noise(x/26,y/24),grain=random(),patch=noise(x/5,y/5)
+    const f=.8+.15*n+.14*patch+.09*grain
+    const edge=6*(patch-.5)+10*(n-.5)
+    const path=Math.min(Math.abs(y-trail(x))-18,Math.abs(x-(199+22*Math.sin(y/32)))-13,Math.hypot(x-X,y-Y)-60)
+    const bank=Math.abs(x-creek(y))-22+edge*.48
+    if(bank<0){
+      const foam=noise(x/10,y/2)
+      const color=bank>-2?0x9ed5b4:bank>-6?0x4eaca2:bank>-12?0x298b91:0x226b80
+      paint(i,tint(foam>.87?0x86cfc4:color,.85+.28*foam),0,.5)
+      water[i]=1
+    }else if(bank<4){
+      paint(i,tint(bank<1?0x624b39:0xad9464,f),1+grain*.35)
+    }else if(path<edge){
+      const base=path>edge-3?0xbca35e:patch>.68?0xd4b97b:0xc9a66c
+      paint(i,tint(base,f),.2+grain*.2)
+    }else{
+      const v=n+.6*patch+.18*grain
+      const base=v<.52?0x486946:v<.84?0x668944:v<1.12?0x869c46:0xa5ad54
+      paint(i,tint(base,f),.45+grain*.38)
+    }
+  }
+  // Short grass strokes, groups of wildflowers and pebbles.
+  for(let k=0;k<4300;k++){
+    const x=3+Math.floor(random()*(W-6)),y=3+Math.floor(random()*(H-6)),i=y*W+x
+    if(topZ[i]>.4&&topZ[i]<1){
+      const flower=random()>.94
+      const c=flower?(random()>.5?0xffc040:0xffeee0):random()>.45?0xb9c956:0x54763c
+      paint(i,0x476135,1)
+      paint(i-W,c,1.3)
+      paint(i+1-W,c,1.3)
+      if(flower){paint(i-W-1,c,1.3);paint(i-W*2,c,1.3)}
+    }else if(topZ[i]>0&&random()>.62){
+      paint(i,0xa38659,1)
+      paint(i+1,0xe6c481,1)
+    }
+  }
+  // A timber footbridge crosses the stream.
+  for(let x=296;x<=376;x++)for(let y=162;y<=202;y++){
+    const i=y*W+x,plank=(x-296)%7
+    if(y>164&&y<200){
+      const c=plank===0?0x55382c:plank===1?0xde9955:0xb67845
+      paint(i,tint(c,.76+.32*noise(x,y/9)+random()*.1),3+(plank?1:0),.04)
+      if(plank===4&&(y===168||y===196))paint(i,0x4f3830,4.2)
+    }else paint(i,y===163||y===201?0xbe8748:0x634330,6)
+  }
+  for(const x of [298,334,374])for(const y of [163,201]){
+    area(x,y,4,(i,a,b)=>{
+      const r=Math.hypot(a,b)
+      if(r<4)paint(i,r<2?0xc48852:r<3?0x875138:0x523427,12-r*.3)
+    })
+  }
+}
+function plaza(){
+  area(X,Y,54,(i,a,b)=>{
+    const r=Math.hypot(a,b),theta=Math.atan2(b,a)+Math.PI
+    if(r>50){
+      contact[i]*=clamp(.72+(r-50)*.09)
+      return
+    }
+    const ring=r>39
+    const sector=theta/tau*(ring?28:16)
+    const gap=ring?sector%1<.095||r<40||r>49:
+      (r>33&&r<35)||(r>20&&r<21)||(r>20&&sector%1<.09)
+    const inlay=(r>36&&r<37)||(r>17&&r<18)||
+      (ring&&r>42&&r<47&&Math.abs(sector%1-.54)*9+Math.abs(r-44.5)<2.1)
+    const stone=tint(ring?0x938c78:0xaba28b,.85+random()*.12+noise(a/6,b/6)*.15)
+    paint(i,gap?0x574f3b:inlay?0xffce69:stone,gap?1:inlay?3.1:2.7,inlay?.55:.08)
+  })
+}
+function rock(x,y,r,h){
+  area(x,y,r+4,(i,a,b)=>{
+    const t=Math.hypot(a,b*1.12)/r+.18*(noise(a/5,b/5)-.5)
+    if(t<1)paint(i,tint(t>.85?0x515450:t>.6?0x73786c:0x9a9a84,.86+.2*random()),h*(1-.64*t*t),.08)
+    else if(topZ[i]<2)contact[i]*=clamp(.48+(t-1)*1.5)
+  })
+}
+function ruin(cx,cy,h){
+  area(cx,cy,13,(i,a,b)=>{
+    const r=Math.max(Math.abs(a),Math.abs(b),.64*(Math.abs(a)+Math.abs(b)))
+    if(r>9){contact[i]*=clamp(.55+.12*(r-9));return}
+    const z=r>8?3:r>7?h*.75:h-Math.max(0,r-5)
+    const c=r>8?0x48473e:r>7?0x676654:r>5?0xb2a78b:r>4?0x786d55:r<2?0xf0bd59:0x92927d
+    paint(i,tint(c,.86+.19*random()),z,.16)
+  })
+}
+// Clusters of separate leafy crowns leave openings for light shafts.
+// A minimum Z keeps the air below a crown open, except at the trunk.
+const trees=[]
+function tree(cx,cy,r,palette){
+  const colors=[
+    [0x233f33,0x315c39,0x518034,0x83a63b,0xb7c447],
+    [0x2e4738,0x47642e,0x858928,0xb7a92c,0xf5d249],
+    [0x53362a,0x8f4723,0xc96921,0xe99628,0xffc442],
+    [0x193f3a,0x275939,0x36793e,0x63963e,0x91b649]
+  ][palette]
+  const peak=45+r*.72+random()*6
+  const clusters=[]
+  trees.push({cx,cy,r,peak,clusters,colors})
+  area(cx,cy,8,(i,a,b)=>{
+    if(a*a+b*b<22)trunk[i]=peak*.84
+  })
+  for(let k=0;k<35;k++){
+    const t=k*2.4,d=r*.87*Math.sqrt(k/35)
+    const bx=Math.round(cx+d*Math.cos(t)),by=Math.round(cy+d*Math.sin(t))
+    const size=r*(.19+random()*.22),z=peak-13*d/r+random()*4
+    clusters.push({bx,by,size,z})
+    area(bx,by,size+3,(i,a,b)=>{
+      const dist=Math.hypot(a,b)/size
+      const tip=noise(a/2+bx,b/2+by)
+      const edge=dist+.42*(tip-.5)+.13*random()
+      if(edge>1||random()<.012)return
+      const crown=z-6*edge*edge
+      const tone=clamp(Math.floor(3.55-3.3*edge+tip*1.25+random()*.9-.7*d/r),0,4)
+      paint(i,tint(colors[tone],.87+.2*random()),crown,.055,crown-9)
+    })
+  }
+}
+// Both views use the same roof height field. Projected wall texels
+// use the height above the foundation to locate doors, windows and trim.
+const houseX=205, front=83
+function cabin(){
+  for(let y=39;y<=front;y++)for(let a=-39;a<=39;a++){
+    const i=y*W+houseX+a
+    const slope=Math.abs(y-61), row=Math.floor(slope/5)
+    const seam=(a+45+row%2*4)%9===0
+    let c=slope%5===4?0x81392b:seam?0xa34930:slope%5===0?0xf48b46:0xd45b33
+    if(slope<3)c=slope===2?0x722f25:0xf6a051
+    if(Math.abs(a)>=36||slope>=20)c=Math.abs(a)===36||slope===20?0xf5b760:0x703323
+    paint(i,tint(c,.92+.13*noise(a/6,y/3)),30+(22-slope)*.66,.08)
+  }
+  for(let x=221;x<232;x++)for(let y=58;y<67;y++){
+    const rim=x===221||x===231||y===58||y===66
+    paint(y*W+x,rim?0xe7bb84:0x45342c,51,.05)
+  }
+  area(houseX,front,41,(i,x,y)=>{
+    if(y>=1&&y<6&&Math.abs(x)<39)contact[i]*=.42+y*.1
+  })
+}
+function facade(x,z){
+  const a=Math.abs(x-houseX)
+  if(z>=27)return z===27?0x4b2c28:0x83402a
+  if(a>35||a===32||a===11)return a===37?0xaa6234:0x663623
+  if(a<10&&z<24){
+    if(a===9||z===23)return 0x492d26
+    if(x===210&&z>=9&&z<=11)return 0xffcc49
+    if(z>12&&z<21&&a<6)return a===0||z===17?0x543228:0xffda72
+    return z<3?0xb99a73:a%4===0?0x743a27:0xad5a30
+  }
+  const w=Math.abs(a-22)
+  if(w<=8&&z>=7&&z<23){
+    if(z<9)return 0x94502c
+    if(w>=7||z===9||z===22)return 0x4b3031
+    if(w===0||z===15)return 0xf1b46b
+    return w+z>21?0x98d4cf:0x527f91
+  }
+  return z<5?0x877265:z%5===0?0xd68a48:0xffca79
+}
+terrain()
+plaza()
+cabin()
+for(const p of [[102,52,13,17],[118,62,7,7],[293,222,12,13],[281,232,6,6],[399,88,12,15],
+ [136,249,9,10],[76,218,7,6],[328,96,8,11],[376,266,13,16],[258,15,10,12]])rock(...p)
+for(const p of [[129,102,27],[267,89,32],[119,201,19],[263,225,25]])ruin(...p)
+const groundRGB=rgb.slice(),groundZ=topZ.slice()
+for(const p of [
+ [5,4,38,3],[53,22,32,0],[98,12,26,1],[144,11,23,2],[260,-12,28,0],[306,35,29,3],[345,-8,24,1],
+ [420,21,32,0],[443,75,28,1],[412,124,22,2],[450,145,23,3],[431,232,29,3],[410,294,37,1],
+ [301,291,23,2],[269,291,20,0],[121,301,30,3],[54,278,33,0],[7,245,25,1],[8,286,34,3],
+ [9,67,28,1],[19,124,29,0],[57,92,25,2],[136,63,18,0],[76,252,17,2],[298,62,18,1]
+])tree(...p)
+
+const terrainFields=[rgb,topZ,bottomZ,contact,gloss,water]
+const base=terrainFields.map(a=>a.slice())
+let pillarX=X,pillarY=Y
+function placePillar(){
+  terrainFields.forEach((a,i)=>a.set(base[i]))
+  const height=+$('height').value*METER
+  area(pillarX,pillarY,19,(i,a,b)=>{
+    const r=Math.max(Math.abs(a),Math.abs(b),.71*(Math.abs(a)+Math.abs(b)))
+    if(r>13){contact[i]*=clamp(.32+.125*(r-13));return}
+    const diamond=Math.abs(a)+Math.abs(b)
+    const bevel=Math.max(0,r-9)
+    const cap=r>12?0x243b40:r>10?0xce964a:r>9?0xffdb81:
+      r>7?0x184044:diamond===6||diamond<2?0xc1fff1:0x16a698
+    paint(i,cap,Math.max(3.3,height-bevel*.4),.7)
+  })
+}
+const underLight=field()
+const visibility=field(), penumbra=field(), raw=field(), volume=field()
+const diffuse=field(), specular=field(), normalX=field(),normalY=field()
+const litLayers=new Uint8Array(N)
+const counts=new Uint8Array(256)
+for(let n=1;n<256;n++) counts[n]=counts[n>>1]+(n&1)
+// For the eight layer centres at 0.5, 1.5, ... 7.5 m, encode
+// everything below a projected height as a single bit mask.
+function below(h){
+  return (1<<clamp(Math.floor(h/METER+.5),0,LAYERS))-1
+}
+function normals(rect){
+  for(let y=rect.y0;y<rect.y1;y++)for(let i=y*W+rect.x0;i<y*W+rect.x1;i++){
+    const z=topZ[i]
+    const slope=j=>clamp(z-(topZ[j]??z),-2.4,2.4)
+    normalX[i]=(slope(i+1)-slope(i-1))*.38
+    normalY[i]=(slope(i+W)-slope(i-W))*.38
+  }
+}
+function traceSun(sx,sy,tanElevation,softness,rect){
+  // One march towards the sun tests the surface and all eight air layers.
+  const steps=[]
+  for(let d=1;d*tanElevation<82;d+=d<10?1:1.65){
+    const dx=Math.round(d*sx),dy=Math.round(d*sy)
+    const distance=Math.hypot(dx,dy)
+    steps.push({dx,offset:dy*W+dx,rise:distance*tanElevation,distance})
+  }
+  for(let y=rect.y0;y<rect.y1;y++)for(let i=y*W+rect.x0;i<y*W+rect.x1;i++){
+    const x=i%W,canopy=bottomZ[i]>0,z=canopy?groundZ[i]:topZ[i]
+    let shadeBelow=0
+    let distance=0,blocked=0,shade=0
+    for(let n=0;n<steps.length;n++){
+      const s=steps[n],j=i+s.offset
+      if(s.rise+z>82||j<0||j>=N||x+s.dx<0||x+s.dx>=W)break
+      const hi=topZ[j]-s.rise
+      if(hi<=z+.5)continue
+      const lo=bottomZ[j]-s.rise
+      if(lo<=z||trunk[j]-s.rise>z){
+        // A shallow graze produces a partial penumbra.
+        const coverage=clamp((hi-z-.5)/(.1+s.distance*.045*softness))
+        if(canopy)shadeBelow=Math.max(shadeBelow,coverage)
+        else if(coverage>shade){distance=s.distance;shade=coverage}
+      }
+      if(canopy&&hi>topZ[i]+.5&&lo<=topZ[i]){
+        shade=1
+        distance=s.distance
+      }
+      if(hi>5){
+        blocked|=below(hi)&~below(lo)
+        if(trunk[j])blocked|=below(trunk[j]-s.rise)
+      }
+    }
+    if(canopy){
+      underLight[i]=1-shadeBelow
+      blocked|=below(topZ[i])&~below(bottomZ[i])
+    }
+    raw[i]=1-shade
+    penumbra[i]=distance
+    litLayers[i]=255&~(blocked|below(z))
+  }
+}
+const taps=[[1,0],[0,1],[-1,0],[0,-1],[.7,.7],[-.7,.7],[-.7,-.7],[.7,-.7]]
+// Cache the sample offsets for each half-pixel blur radius.
+const kernels=Array.from({length:19},(_,n)=>{
+  const offsets=[]
+  for(const [dx,dy] of taps)for(const factor of [.25,.5]){
+    const u=Math.round(n*dx*factor),v=Math.round(n*dy*factor)
+    offsets.push(u,u+v*W)
+  }
+  return offsets
+})
+function filterLight(softness,rect){
+  for(let y=rect.y0;y<rect.y1;y++)for(let i=y*W+rect.x0;i<y*W+rect.x1;i++){
+    const z=topZ[i],x=i%W
+    let depth=penumbra[i],sum=raw[i]*2,weight=2,air=counts[litLayers[i]]*2
+    const search=kernels[6]
+    for(let k=2;k<search.length;k+=4){
+      const j=i+search[k+1]
+      if(x+search[k]>=0&&x+search[k]<W&&Math.abs(topZ[j]-z)<4)depth=Math.max(depth,penumbra[j])
+    }
+    const offsets=kernels[Math.round(softness*Math.min(18,1.2+depth*.164))]
+    for(let k=0;k<offsets.length;k+=2){
+      const u=x+offsets[k],j=i+offsets[k+1]
+      if(u<0||u>=W||j<0||j>=N||Math.abs(topZ[j]-z)>4)continue
+      sum+=raw[j]
+      air+=counts[litLayers[j]]
+      weight++
+    }
+    visibility[i]=sum/weight
+    volume[i]=air/(weight*LAYERS)
+  }
+}
+let warmth=0,frontSun=0,previous=null
+// The pillar affects only its old and new footprints, projected shadows
+// and a margin for the filter. Sun changes invalidate the whole scene.
+function lightRect(sx,sy,tanElevation,soft){
+  const length=+$('height').value*METER/tanElevation
+  const box={
+    x0:Math.floor(pillarX-25-Math.max(0,sx*length)),
+    y0:Math.floor(pillarY-25-Math.max(0,sy*length)),
+    x1:Math.ceil(pillarX+26-Math.min(0,sx*length)),
+    y1:Math.ceil(pillarY+26-Math.min(0,sy*length)),
+    key:[sx,sy,tanElevation,soft].join()
+  }
+  const old=previous
+  previous=box
+  if(!old||old.key!==box.key)return {x0:0,y0:0,x1:W,y1:H}
+  return {
+    x0:Math.max(0,Math.min(box.x0,old.x0)),y0:Math.max(0,Math.min(box.y0,old.y0)),
+    x1:Math.min(W,Math.max(box.x1,old.x1)),y1:Math.min(H,Math.max(box.y1,old.y1))
+  }
+}
+function relight(){
+  const az=+$('az').value*tau/360,el=+$('elev').value*tau/360
+  const sx=Math.sin(az),sy=-Math.cos(az),sz=Math.sin(el)
+  const soft=+$('soft').value/100
+  warmth=1-sz
+  const rect=lightRect(sx,sy,Math.tan(el),soft)
+  normals(rect)
+  traceSun(sx,sy,Math.tan(el),soft,rect)
+  filterLight(soft,rect)
+  const lx=sx*Math.cos(el),ly=sy*Math.cos(el)
+  const vy=tilted ? .715 : 0,vz=Math.sqrt(1-vy*vy)
+  const invHalf=1/Math.sqrt(2+2*(ly*vy+sz*vz))
+  frontSun=Math.max(0,ly)
+  for(let y=rect.y0;y<rect.y1;y++)for(let i=y*W+rect.x0;i<y*W+rect.x1;i++){
+    const nx=normalX[i],ny=normalY[i],inv=1/Math.sqrt(1+nx*nx+ny*ny)
+    const dot=nx*lx+ny*ly+sz
+    diffuse[i]=clamp((dot*inv)*.85+.15)
+    const h=clamp((dot+ny*vy+vz)*inv*invHalf)
+    specular[i]=gloss[i]*Math.pow(h,22)+.14*clamp((dot-sz)*inv)
+  }
+}
+// Project from back to front. Every visible texel retains a world index
+// for picking, surface light and testing air samples along the camera ray.
+const source=new Int32Array(N), colors=new Uint32Array(N), surfaceZ=field()
+const face=new Uint8Array(N), mist=field(), screenLight=field()
+function sideColor(i,x,y,h,z){
+  const a=Math.abs(x-pillarX)
+  if(a<=13&&Math.abs(y-pillarY)<=13&&a+Math.abs(y-pillarY)<=18){
+    if(h<6||z-h<5)return h===4||z-h<2?0xffce69:0x995637
+    if(a>9)return 0x153746
+    if(a===8||h===7||z-h===7)return 0xd59242
+    const d=Math.abs(h-z*.53)+a*1.5
+    return d<3?0xffeda1:d<6||a===5?0x5cebd4:a<5?0x248f89:0x1b575e
+  }
+  if(y===front&&Math.abs(x-houseX)<=39)return facade(x,h)
+  if(x>=221&&x<232&&y===66)return h%4===0?0x845338:0xb36c45
+  if(y>=160&&y<=205&&x>=294&&x<380)return h<3?0x503124:0x8a532e
+  const band=h<4||z-h<4||h%8===0
+  return band?0x625949:(x%6===0?0x807865:0x9f9379)
+}
+// The canopy uses the same leaf clusters as the shadow field. Project
+// each cluster as a leafy sprite instead of stretching its edge down.
+const foliage=[]
+function buildFoliage(){
+  const sprites=new Map()
+  for(const {cx,cy,r,peak,clusters,colors:palette} of trees.slice().sort((a,b)=>a.cy-b.cy)){
+    const baseY=Math.round(cy*scaleY)
+    function put(x,y,z,color,kind){
+      if(x<0||x>=W||y<0||y>=canvas.height)return
+      const worldY=clamp(Math.round((y+z*lift)/scaleY),0,H-1)
+      sprites.set(y*W+x,{p:y*W+x,i:worldY*W+x,z,color,kind})
+    }
+    for(let h=-2;h<peak*.87;h++){
+      const bend=Math.round(1.2*Math.sin(h/10))
+      const width=4+Math.max(0,4-Math.abs(h))
+      for(let dx=-width;dx<=width;dx++){
+        const grain=noise((dx+13)*.72,(cy+h)/9)
+        const bark=Math.abs(dx)===width?0x432b24:grain>.63?0x9b5926:grain>.3?0x78422a:0x552b1f
+        put(cx+bend+dx,baseY-h,Math.max(1,h/lift),bark,3)
+      }
+      for(const side of [-1,1]){
+        const split=peak*.28+side*3
+        if(h<split||h>split+r*.62)continue
+        for(let k=-2;k<=2;k++)put(cx+side*Math.round((h-split)*.94)+k,baseY-h,h/lift,k===2?0x49271d:0x753b1f,3)
+      }
+    }
+    for(const {bx,by,size,z} of clusters.sort((a,b)=>a.z-b.z)){
+      const sy=Math.round(by*scaleY-z*lift+5)
+      const radius=Math.ceil(size*1.38)
+      for(let b=-radius;b<=radius;b++)for(let a=-radius;a<=radius;a++){
+        const tip=noise((a+bx)/2,(b+by)/2)
+        const t=Math.hypot(a,b*1.03)/(size*1.15)+.41*(tip-.5)
+        if(t>1)continue
+        const tone=clamp(Math.floor(3.5-2.85*t+1.5*tip-.95*b/size-(peak-z)*.1),0,4)
+        put(bx+a,sy+b,z-5-t*3,tint(palette[tone],.88+.21*tip),4)
+      }
+    }
+  }
+  for(const v of sprites.values())foliage.push(v)
+}
+function project(){
+  if(!tilted){
+    for(let i=0;i<N;i++){
+      source[i]=i
+      colors[i]=rgb[i]
+      face[i]=0
+      surfaceZ[i]=topZ[i]
+    }
+    return
+  }
+  for(let i=0;i<N;i++){
+    const x=i%W,y=Math.floor(i/W),baseY=y*scaleY
+    const crown=bottomZ[i]>0,z=crown?groundZ[i]:topZ[i]
+    // Keep small ground texture details on the tile plane.
+    const next=i+W
+    const frontZ=bottomZ[next]?groundZ[next]:topZ[next]||0
+    const top=Math.round(baseY-lift*Math.max(0,z-1))
+    const low=Math.min(z,frontZ)
+    const limit=Math.min(canvas.height-1,Math.max(top,Math.round(baseY-lift*Math.max(0,low-1))))
+    for(let row=Math.max(0,top);row<=limit;row++){
+      const p=row*W+x
+      const h=Math.max(0,Math.round(z-(row-top)/lift))
+      const wall=row>top&&z-low>3
+      source[p]=i
+      face[p]=wall?1:crown?2:0
+      surfaceZ[p]=wall?h:z
+      colors[p]=wall?sideColor(i,x,y,h,z):crown?groundRGB[i]:rgb[i]
+    }
+  }
+  if(!foliage.length)buildFoliage()
+  for(const {p,i,z,color,kind} of foliage){
+    if(z<surfaceZ[p]-1)continue
+    source[p]=i
+    colors[p]=color
+    face[p]=kind
+    surfaceZ[p]=z
+  }
+}
+function projectLight(){
+  if(!tilted){
+    mist.set(volume)
+    screenLight.set(visibility)
+    return
+  }
+  const shifts=Array.from({length:LAYERS},(_,n)=>Math.round(lift*(n+.5)*METER/scaleY))
+  for(let y=0;y<canvas.height;y++)for(let x=0;x<W;x++){
+    const p=y*W+x,i=source[p],z=surfaceZ[p],kind=face[p]
+    const groundRow=Math.round(y/scaleY)
+    let light=visibility[i]
+    if(kind===2)light=underLight[i]
+    if(kind===4&&(!bottomZ[i]||i>=N-W))light=1
+    if(kind===1||kind===3){
+      const near=Math.min(N-1,i+W)
+      light=(litLayers[near]>>Math.min(7,Math.floor(z/METER)))&1
+    }
+    screenLight[p]=light
+    let sum=0
+    for(let n=0;n<LAYERS;n++){
+      if((n+.5)*METER<=z)continue
+      const row=groundRow+shifts[n]
+      // Outside the terrain there are no further known occluders.
+      sum+=row>=H?1:(litLayers[row*W+x]>>n)&1
+    }
+    mist[p]=sum/LAYERS
+  }
+}
+const fogNoise=field()
+for(let i=0;i<N;i++){
+  const x=i%W,y=Math.floor(i/W)
+  fogNoise[i]=.22+.78*noise(x/58,y/45)+.38*noise(x/18,y/20)
+}
+const particles=Array.from({length:520},()=>[random()*W,random()*H,random()])
+let view=0,time=0,paused=false
+function render(){
+  const shadows=$('shadows').checked,ao=$('ao').checked,shine=$('shine').checked
+  const fog=$('air').checked?+$('fog').value/100:0
+  const scatter=+$('scatter').value/100,drift=Math.floor(time*5)%N
+  const green=1-.29*warmth,blue=1-.78*warmth
+  for(let p=0;p<canvas.height*W;p++){
+    const i=source[p],c=colors[p],k=p*4,z=surfaceZ[p]
+    let r=c>>16,g=(c>>8)&255,b=c&255
+    const v=shadows?screenLight[p]:1
+    const airDepth=clamp(1-z/(METER*LAYERS))
+    const path=shadows?mist[p]:airDepth
+    const density=fog*(.26+.74*fogNoise[(p+drift)%N])
+    const glow=path*density*scatter
+    if(view===2){
+      r=g=b=z*255/80
+    }else if(view===3){
+      r=g=b=v*255
+    }else if(view===4){
+      r=glow*425
+      g=r*green
+      b=r*blue
+    }else if(view===0){
+      let intensity=diffuse[i]
+      if(face[p]===4)intensity=i>=N-W ? .68 : .35+.5*diffuse[i]
+      else if(face[p]===2)intensity=.52
+      else if(face[p])intensity=.24+.72*frontSun
+      const direct=intensity*v*(.82+.58*warmth)
+      const occlusion=ao?contact[i]:1
+      const transmit=1-.29*density*airDepth
+      let highlight=shine&&!face[p]?specular[i]*v*145:0
+      if(shine&&!face[p]&&water[i]){
+        const x=i%W,y=Math.floor(i/W)
+        const wave=noise(x/8+time*.53,y/1.8-time*.8)
+        highlight=v*(wave>.86?175:wave>.74?55:wave>.54?10:0)
+      }
+      const beam=highlight*transmit+glow*(124+72*warmth)
+      const ambient=density*airDepth*20
+      r=r*(.34+direct)*occlusion*transmit+beam+ambient
+      g=g*(.43+direct*green)*occlusion*transmit+beam*green+ambient*1.2
+      b=b*(.67+direct*blue)*occlusion*transmit+beam*blue+ambient*1.65
+    }
+    pixels[k]=r
+    pixels[k+1]=g
+    pixels[k+2]=b
+    pixels[k+3]=255
+  }
+  ctx.putImageData(image,0,0)
+  if(view===0&&fog&&scatter){
+    ctx.fillStyle='#fff6c8'
+    for(const [a,b,z] of particles){
+      const x=Math.floor((a+time*(2+z*4)+4*Math.sin(b+time*.7)+W)%W)
+      const y=Math.floor((b+time*z*2+3*Math.sin(a+time*.5)+canvas.height)%canvas.height)
+      const i=y*W+x
+      const lit=shadows?mist[i]:clamp(1-surfaceZ[i]/80)
+      ctx.globalAlpha=clamp(lit*fog*scatter*(1+Math.sin(time*2+a)))
+      ctx.fillRect(x,y,1,1)
+    }
+    ctx.globalAlpha=1
+  }
+}
+
+const hints=[
+  '试着降低太阳高度角，观察柱影拉长和树冠间的光带。箭头指向太阳，画面上方为北。',
+  '只显示基础颜色，方便对照阴影、高光与雾对色彩的影响。',
+  '越亮代表可见表面越高，黑色为地面，白色为 8 米。树冠下方另有通透空间。',
+  '表面接收的直射光比例。白色为无遮挡，黑色为本影，灰色为半影。',
+  '每隔 1 米采样一层空气，共 8 层。亮处有更多被太阳照亮的雾，地面阴影上方也可能有光。'
+]
+const views=[...document.querySelectorAll('nav button')]
+const presets=[...document.querySelectorAll('.presets button')]
+const sliders=[...document.querySelectorAll('input[type=range]')]
+const toggles=[...document.querySelectorAll('input[type=checkbox]')]
+const looks=[[65,21,74,100],[163,82,18,55],[309,28,48,82]]
+const lookIds=['az','elev','fog','scatter']
+let dirty=3
+function update(level){
+  dirty=Math.max(dirty,level)
+  for(const s of sliders){
+    s.style.setProperty('--p',100*(s.valueAsNumber-s.min)/(s.max-s.min)+'%')
+    s.previousElementSibling.value=s.value+s.dataset.unit
+  }
+  $('bearing').style.transform='rotate('+$('az').value+'deg)'
+  const len=+$('height').value/Math.tan(+$('elev').value*tau/360)
+  $('length').textContent='平地柱影约 '+len.toFixed(1)+' m'
+  presets.forEach((b,n)=>b.setAttribute('aria-pressed',lookIds.every((id,i)=>+$(id).value===looks[n][i])))
+  views.forEach((b,n)=>b.setAttribute('aria-pressed',n===view))
+  $('hint').textContent=hints[view]
+  $('pause').textContent=paused?'继续动态':'暂停动态'
+}
+sliders.forEach(s=>s.oninput=()=>update(s.id==='height'?3:['az','elev','soft'].includes(s.id)?2:1))
+toggles.forEach(s=>s.onchange=()=>update(1))
+cameras.forEach((b,n)=>b.onclick=()=>{
+  configureCamera(n===0)
+  previous=null
+  update(3)
+})
+views.forEach((b,n)=>b.onclick=()=>{view=n;update(1)})
+presets.forEach((b,n)=>b.onclick=()=>{
+  lookIds.forEach((id,j)=>$(id).value=looks[n][j])
+  update(2)
+})
+$('pause').onclick=()=>{paused=!paused;update(1)}
+$('reset').onclick=()=>{
+  sliders.forEach(s=>s.value=s.defaultValue)
+  toggles.forEach(s=>s.checked=s.defaultChecked)
+  configureCamera(true)
+  pillarX=X
+  pillarY=Y
+  paused=false
+  time=view=0
+  update(3)
+}
+function move(x,y){
+  x=clamp(Math.round(x),14,W-15)
+  y=clamp(Math.round(y),14,H-15)
+  if(x===pillarX&&y===pillarY)return
+  let free=true
+  area(x,y,13,(i,a,b)=>{
+    if(Math.abs(a)+Math.abs(b)<=18&&(base[1][i]>3.2||base[5][i]))free=false
+  })
+  if(!free){
+    $('hint').textContent='这里有树木、岩石或水面，请把石柱放在空地上。'
+    return
+  }
+  pillarX=x
+  pillarY=y
+  update(3)
+}
+function point(e){
+  const box=canvas.getBoundingClientRect()
+  const x=(e.clientX-box.left)*W/box.width
+  const row=(e.clientY-box.top)*canvas.height/box.height
+  const i=source[Math.floor(row)*W+Math.floor(x)]
+  const a=Math.abs(i%W-pillarX),b=Math.abs(Math.floor(i/W)-pillarY)
+  return [x,row/scaleY,face[Math.floor(row)*W+Math.floor(x)]<2&&a<=13&&b<=13&&a+b<=18]
+}
+let drag=null
+canvas.onpointerdown=e=>{
+  if(drag)return
+  const [x,y,onPillar]=point(e)
+  canvas.setPointerCapture(e.pointerId)
+  drag=onPillar?[x-pillarX,y-pillarY,e.pointerId]:[0,0,e.pointerId]
+  if(!onPillar)move(x,y)
+}
+canvas.onpointermove=e=>{
+  const [x,y,onPillar]=point(e)
+  canvas.style.cursor=drag?'grabbing':onPillar?'grab':'crosshair'
+  if(drag&&drag[2]===e.pointerId)move(x-drag[0],y-drag[1])
+}
+canvas.onlostpointercapture=()=>{drag=null;canvas.style.cursor='crosshair'}
+canvas.onkeydown=e=>{
+  const d={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key]
+  if(d){e.preventDefault();move(pillarX+d[0],pillarY+d[1])}
+}
+function flush(){
+  if(dirty>=3){placePillar();project()}
+  if(dirty>=2){relight();projectLight()}
+  render()
+  dirty=0
+}
+let last=0
+function loop(now){
+  if(dirty||(!paused&&(view===0||view===4)&&now-last>=33)){
+    if(!paused)time+=Math.min(.08,(now-last)/1000)
+    flush()
+    last=now
+  }
+  requestAnimationFrame(loop)
+}
+update(3)
+flush()
+requestAnimationFrame(loop)
+</script>
+</html>
