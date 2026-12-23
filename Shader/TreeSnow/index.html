@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>林冠积雪 · 3D 算法对照</title>
+<style>
+*{box-sizing:border-box}
+:root{--blue:#2265dd;--ink:#13263f;--muted:#66778f;--border:#dce4ee}
+body{margin:0;background:#fff;color:var(--ink);font:14px/1.5 "Segoe UI","Microsoft YaHei",sans-serif}
+main{height:100dvh;min-height:550px;display:flex;flex-direction:column}
+header,footer,.row,.tools,.group,.seg,button,.picker,.metrics,.hint,.badge{display:flex;align-items:center}
+header,footer{padding:0 2.45vw;justify-content:space-between}
+header{height:76px;flex:none;position:relative;gap:12px}
+svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+button,select,input{font:inherit;color:inherit;cursor:pointer}
+button,select{background:none;border:0}
+button{gap:7px;height:38px;justify-content:center;padding:0 13px;border-radius:9px;font-weight:550;white-space:nowrap}
+button:hover{background:#eff4fc;color:var(--blue)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #59aaff}
+.brand{gap:13px}
+.logo{width:41px;height:41px;color:var(--blue)}
+h1{font-size:20px;line-height:1.3;margin:0;letter-spacing:1px}
+.english{font-size:10px;letter-spacing:1.6px;color:var(--muted);font-weight:650}
+.seg{padding:4px;gap:3px;background:#edf2f8;border-radius:11px;color:#536781}
+.seg button{height:34px;padding:0 15px}
+.seg button.active{color:var(--blue);background:white;box-shadow:0 1px 5px #2b447525}
+#layout{position:absolute;left:50%;transform:translateX(-50%)}
+.tools{gap:9px}
+.primary{background:var(--blue);color:white}
+.primary:hover{color:white;background:#184fb5}
+.stage{position:relative;flex:1;min-height:0;background:#aec7e6;overflow:hidden}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+.pane{position:absolute;top:0;bottom:0;width:50%;padding:23px 2vw;pointer-events:none}
+#right{left:50%;border-left:1px solid #ffffffab}
+.picker{position:relative;border-radius:12px;background:#fdfefeef;padding:7px 13px 7px 8px;gap:11px;width:max-content;pointer-events:auto;box-shadow:0 4px 22px #14326217}
+.picker strong{display:grid;place-items:center;width:35px;height:35px;border-radius:8px;background:#364d69;color:white;font-size:17px}
+#right strong{background:var(--blue)}
+.picker b{display:block;font-size:15px}
+.picker small{display:block;color:#5d6e87;font:11px/1.3 "Segoe UI",sans-serif}
+.picker svg{margin-left:9px;width:16px}
+select{position:absolute;inset:0;opacity:0;width:100%;height:100%}
+.picker:focus-within{outline:2px solid white}
+.metrics{position:absolute;bottom:20px;left:2vw;font-variant-numeric:tabular-nums;color:#fff;font-size:12px;gap:8px;text-shadow:0 1px 4px #1238}
+.hint,.badge{position:absolute;left:50%;transform:translateX(-50%);pointer-events:none;border-radius:24px;background:#142e50af;color:white;font-size:12px;gap:8px;padding:8px 16px;white-space:nowrap;backdrop-filter:blur(10px)}
+.hint{bottom:17px}.badge{top:24px}
+.hint svg,.metrics svg,.badge svg{width:15px;height:15px}
+.stage:after{position:absolute;content:"";pointer-events:none;bottom:0;width:100%;height:14%;background:linear-gradient(transparent,#12284970)}
+.metrics,.hint{z-index:1}
+.single #left{display:none}.single #right{width:100%;left:0;border:0}
+.stage:not(.single) #right .picker{margin-left:auto}
+.stage.single #right .metrics{left:2vw;right:auto}
+#right .metrics{left:auto;right:2vw}
+#busy,#error{position:absolute;bottom:72px;left:50%;transform:translateX(-50%);background:white;padding:7px 16px;border-radius:20px;white-space:nowrap;box-shadow:0 2px 18px #10203926}
+#busy{color:var(--blue);font-size:12px}
+footer{gap:2.4vw;flex:none;padding-block:22px 26px}
+.param{flex:1;min-width:104px}.row{justify-content:space-between}
+footer label,.model>span,.option>span{font-size:13px;font-weight:600}
+output{font:600 14px 'Segoe UI',sans-serif;color:var(--blue);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;margin:19px 0 7px;appearance:none;height:5px;border-radius:6px;background:linear-gradient(to right,var(--blue) var(--pos),#e0e7f0 var(--pos))}
+input[type=range]::-webkit-slider-thumb{appearance:none;background:white;border:3px solid var(--blue);width:16px;height:16px;border-radius:50%;box-shadow:0 2px 4px #00264833}
+.model .seg,.option button{margin-top:9px}
+.model .seg button{font-size:13px;height:31px;padding:0 12px}
+.option button{border:1px solid var(--border);font-size:13px}
+.option .active{background:#edf4ff;color:var(--blue);border-color:#85aefa}
+.bar{height:50px;border-left:1px solid var(--border)}
+dialog{padding:24px 28px;width:min(660px,95vw);max-height:86dvh;border:none;border-radius:16px;color:var(--ink);box-shadow:0 16px 100px #00152d44}
+dialog::backdrop{background:#10264480;backdrop-filter:blur(4px)}
+h2{font-size:20px;margin:0}
+h3{font-size:15px;margin:18px 0 4px}
+p{color:#526881;margin:5px 0 10px;line-height:1.8}
+a{color:var(--blue)}
+[hidden]{display:none!important}
+@media(max-width:980px){
+ header{height:64px}.tools button span,.hint span,.bar{display:none}
+ .hint:after{content:"拖动旋转 · 滚轮缩放"}
+ footer{flex-wrap:wrap;gap:16px 4vw;padding-block:16px}
+ .model,.option{display:flex;gap:15px;align-items:center}
+ .model{width:54%}.model .seg,.option button{margin:0}
+ .option{order:1}.param{order:2;flex-basis:28%}
+ .seg button{padding-inline:10px}
+ .badge{top:auto;bottom:62px}
+}
+@media(max-width:650px){
+ h1{font-size:16px}.logo{width:30px;height:30px}.english,#layout svg,.model>span,.option>span,.hint,.metrics svg,.picker small,.badge{display:none}
+ .brand,.tools{gap:4px}header{gap:2px;height:55px}
+ button,.seg button{padding-inline:7px;font-size:12px;height:32px}
+ .pane{padding:12px 2vw}.picker{padding:5px 7px;gap:6px;border-radius:8px}
+ .picker b{font-size:12px}.picker strong{font-size:13px;width:24px;height:24px}
+ .picker svg{width:13px;margin:0}.metrics{font-size:10px;bottom:10px}
+ .model{width:auto}.model .seg button,.option button{padding-inline:8px;font-size:12px}
+ .param{min-width:0}.row{display:block}footer label,output{display:block;font-size:12px}
+ footer{gap:10px 3vw}.option button{height:34px}
+ #layout{position:static;transform:none}
+}
+@media(max-width:650px) and (orientation:portrait){
+ .stage:not(.single) .pane{width:100%;height:50%;left:0;border:0}
+ .stage:not(.single) #right{top:50%;left:0;border:0;border-top:1px solid white}
+ .stage:not(.single) #right .picker{margin-left:0}
+ .metrics,#right .metrics{left:auto;right:10px}
+ .stage:not(.single) .picker{background:#ffffffd9}
+}
+</style></head>
+<body>
+<svg width="0" height="0" style="position:absolute;width:0;height:0"><defs>
+<symbol id="split" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M12 4v16"/></symbol>
+<symbol id="one" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/></symbol>
+<symbol id="reset" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6"/></symbol>
+<symbol id="book" viewBox="0 0 24 24"><path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14"/></symbol>
+<symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+<symbol id="mesh" viewBox="0 0 24 24"><path d="m12 2 10 6-2 11-10 3-8-8 2-9zM4 5l6 17L22 8 4 5m8-3L2 14l18 5L12 2"/></symbol>
+<symbol id="sync" viewBox="0 0 24 24"><path d="m10 14 4-4m-5 1-3 3a4 4 0 0 0 6 6l3-3m0-4 3-3a4 4 0 0 0-6-6L9 7"/></symbol>
+<symbol id="orbit" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="10" ry="5" transform="rotate(-25 12 12)"/><circle cx="12" cy="12" r="2"/><path d="m15 5 3 1-2 3"/></symbol>
+<symbol id="layers" viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+</defs></svg>
+<main>
+<header>
+<div class="brand group">
+<svg class="logo" viewBox="0 0 44 44" stroke-width="3.2"><path d="M22 3v38M5.5 12.5l33 19M5.5 31.5l33-19M16 7l6 6 6-6M16 37l6-6 6 6M6 20l8-3-2-8M38 24l-8 3 2 8M6 24l8 3-2 8M38 20l-8-3 2-8"/></svg>
+<div><h1>林冠积雪</h1><div class="english">CANOPY SNOW LAB</div></div></div>
+<div id="layout" class="seg"><button class="active" data-value="dual"><svg><use href="#split"/></svg>双屏对比</button><button data-value="solo"><svg><use href="#one"/></svg>单屏观察</button></div>
+<div class="tools"><button id="resetAll" title="重置参数和视角"><svg><use href="#reset"/></svg><span>重置</span></button><button class="primary" id="help" title="算法说明"><svg><use href="#book"/></svg><span>算法说明</span></button></div>
+</header>
+<section class="stage">
+<canvas id="scene" aria-label="积雪网格三维对比，拖动旋转，滚轮缩放，双击复位"></canvas>
+<div class="pane" id="left"></div><div class="pane" id="right"></div>
+<div class="badge"><svg><use href="#sync"/></svg>视角同步</div>
+<div class="hint"><svg><use href="#orbit"/></svg><span>拖动旋转　·　滚轮缩放　·　右键平移　·　双击复位</span></div>
+<div id="busy">正在生成雪面…</div>
+<div hidden id="error">需要支持 WebGL 2 的浏览器</div>
+</section>
+<footer>
+<div class="model"><span>植被模型</span><div id="model" class="seg"><button data-value="fir" class="active">雪松</button><button data-value="shrub">灌木丛</button><button data-value="branch">枝条特写</button></div></div>
+<div class="bar"></div>
+<div class="param"><div class="row"><label for="depth">降雪厚度</label><output for="depth"></output></div><input id="depth" type="range" min="0" max="42" value="26"></div>
+<div class="param" title="作用于统一融合和分簇融合"><div class="row"><label for="join">融合范围</label><output for="join"></output></div><input id="join" type="range" min="0" max="100" value="62"></div>
+<div class="param" title="只作用于分簇融合"><div class="row"><label for="hang">枝梢挂雪</label><output for="hang"></output></div><input id="hang" type="range" min="0" max="100" value="78"></div>
+<div class="bar"></div>
+<div class="option"><span>辅助观察</span><button id="diagnostic" aria-pressed="false"><svg><use href="#layers"/></svg>枝簇着色</button></div>
+</footer>
+</main>
+<dialog id="info">
+<div class="row"><h2>如何观察树上的厚积雪</h2><button onclick="info.close()" aria-label="关闭">✕</button></div>
+<p>先选「枝条特写」，拖至侧面，观察雪团下缘和枝层之间的空隙。选择画面左上角的方法可自由配对。单屏显示 B 侧。所有方法共用相同枝条、视角和光照，面数仅统计雪网格。</p>
+<h3>01　碎雪与统一融合</h3>
+<p>碎雪用小椭球表示分散的积雪。统一融合把受雪点放入同一体积场，使用固定的水平半径。增大融合范围，观察邻近但不属于同一枝的雪如何连成横带。两项均为现象近似。<a href="https://github.com/blender/blender-addons/blob/main/real_snow.py" target="_blank" rel="noopener">Blender Real Snow</a> 提供了朝上面筛选和元球成网的参考。</p>
+<h3>02　两种论文雪面</h3>
+<p><a href="https://perso.liris.cnrs.fr/egalin/Articles/2016-environmental-objects.pdf#page=6" target="_blank" rel="noopener">Grosbellet 等</a> 的贴面位移让雪面缓慢离开边缘。<a href="https://tu-dresden.de/ing/informatik/smt/cgv/ressourcen/dateien/publikationen/2009/EG-nph09-GeometricSnow_preprint.pdf?lang=en#page=3" target="_blank" rel="noopener">von Festenberg 与 Gumhold</a> 的边缘曲线更陡，未截留的降雪可落到下层。此处用枝条上的条带和竖直采样列近似，忽略温度和横向运移。</p>
+<h3>03　分簇融合</h3>
+<p>结合多层截留与 <a href="https://cgl.ethz.ch/Downloads/Seminar_Arbeiten/2002_03/fearingSiggraph2000.pdf#page=8" target="_blank" rel="noopener">Fearing 的隐式雪桥思路</a>。每个主枝及其侧枝单独成网。椭球沿枝条延伸，局部厚度受支撑宽度、坡度和上层遮挡影响。末端附加下垂雪瓣。打开枝簇着色可以分辨各组，统一融合只有一种颜色。</p>
+<h3>04　融合后覆雪</h3>
+<p>将降雪厚度参数的 80% 用于分簇成形。再沿竖直方向寻找每簇雪面的顶层，根据上方遮挡、坡度、局部承托和凹陷深度分配余下的 20%。只抬高朝上的表面，保留原有孔洞和下缘。可将 A 切到「分簇融合」观察差异。</p>
+<p>融合范围作用于所有融合方案，枝梢挂雪只作用于分簇及覆雪方案。雪厚是建模参数。各方法的雪体积未做等量校准，分簇之间仍可能相交。本演示没有求解雪的力学与枝条形变。</p>
+</dialog>
+<script src="snow.js"></script><script src="render.js"></script><script src="app.js"></script>
+</body></html>
